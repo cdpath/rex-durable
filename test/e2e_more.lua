@@ -1,5 +1,5 @@
 -- More end-to-end helpers for test/e2e.sh, on the throwaway Rex server only:
---   action=sub bin=DIR dir=DIR   sessions with fx, agy, and droid chats running subagents
+--   action=sub bin=DIR dir=DIR   sessions with fx, agy, droid, and codex chats running subagents
 --   action=close label=NAME      close every tab of one session, as if killed
 
 local a = rex.args
