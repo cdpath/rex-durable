@@ -224,6 +224,7 @@ int main(int argc, char **argv) {
   } else if (!strcmp(app, "codex")) {
     snprintf(dir, sizeof dir, "%s/.codex/sessions/2026/11/13", FAKE_HOME);
     snprintf(file, sizeof file, "%s/rollout-2026-11-13T10-00-00-%s.jsonl", dir, id);
+    if (child[0]) keep_open = 0;
   } else if (!strcmp(app, "pi")) {
     char slug[2200];
     make_pi_slug(cwd, slug, sizeof slug);
@@ -287,6 +288,18 @@ int main(int argc, char **argv) {
              "{\"type\":\"session_start\",\"version\":2,\"id\":\"%s\",\"callingSessionId\":\"%s\","
              "\"callingToolUseId\":\"call_fake_0\",\"cwd\":\"%s\"}\n",
              child, id, cwd);
+    write_new(cfile, cline);
+  }
+  if (!strcmp(app, "codex") && child[0]) {
+    /* A Guardian review sub-thread writes a newer rollout with parent_thread_id + guardian_review. */
+    sleep(1);
+    char cfile[4608], cline[4096];
+    snprintf(cfile, sizeof cfile, "%s/rollout-2026-11-13T10-01-00-%s.jsonl", dir, child);
+    snprintf(cline, sizeof cline,
+             "{\"type\":\"session_meta\",\"payload\":{\"id\":\"%s\",\"cwd\":\"%s\","
+             "\"parent_thread_id\":\"%s\",\"thread_source\":\"guardian_review\","
+             "\"source\":{\"subagent\":{\"other\":\"guardian\"}}}}\n",
+             child, cwd, id);
     write_new(cfile, cline);
   }
   printf("fake %s on %s\n", app, id);

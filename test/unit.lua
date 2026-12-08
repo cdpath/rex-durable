@@ -212,7 +212,72 @@ check("fx v2 lock", { M.fx_session({ "/x", HOME .. "/.fx/sessions/v2/Xy7_q-Z/loc
 check("fx v1 lock", { M.fx_session({ HOME .. "/.fx/sessions/AbC123/session.lock" }) }, { "AbC123", "v1" })
 check("fx other profile", M.fx_session({ "/tmp/aig-fx-home/.fx/sessions/v2/X/lock" }), nil)
 local rollout = HOME .. "/.codex/sessions/2026/11/13/rollout-2026-11-13T10-00-00-aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb.jsonl"
+local guardian_rollout = HOME .. "/.codex/sessions/2026/11/13/rollout-2026-11-13T10-01-00-60a0d1a0-1111-4222-8333-bbbbbbbbbbbb.jsonl"
 check("codex rollout", (M.codex_session({ rollout })), "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb")
+check("codex_is_subagent: normal user thread is false",
+  M.codex_is_subagent({ type = "session_meta", payload = { id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", cwd = "/w" } }), false)
+check("codex_is_subagent: guardian_review with parent_thread_id is true",
+  M.codex_is_subagent({ type = "session_meta", payload = {
+    id = "60a0d1a0-1111-4222-8333-bbbbbbbbbbbb",
+    parent_thread_id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+    thread_source = "guardian_review",
+    source = { subagent = { other = "guardian" } },
+  } }), true)
+check("codex_is_subagent: direct payload with source.subagent is true",
+  M.codex_is_subagent({ source = { subagent = "review" } }), true)
+check("codex_is_subagent: thread_source guardian_review alone is true",
+  M.codex_is_subagent({ thread_source = "guardian_review" }), true)
+check("codex_is_subagent: nil or non-table is false",
+  { M.codex_is_subagent(nil), M.codex_is_subagent("bad") }, { false, false })
+local function codex_guardian_reader(path)
+  if path == guardian_rollout then
+    return '{"type":"session_meta","payload":{"id":"60a0d1a0-1111-4222-8333-bbbbbbbbbbbb","parent_thread_id":"aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb","thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}}}}'
+  end
+  return '{"type":"session_meta","payload":{"id":"aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb","cwd":"/w"}}'
+end
+check("codex_session skips guardian rollout when main rollout also open",
+  { M.codex_session({ guardian_rollout, rollout }, HOME, codex_guardian_reader) },
+  { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", rollout })
+check("codex_session falls back to parent_thread_id when only guardian rollout open",
+  { M.codex_session({ guardian_rollout }, HOME, codex_guardian_reader) },
+  { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", nil })
+
+-- resolve_chats: carried chats apply before grouping, and claimed IDs are never double-assigned
+local r_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local r_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+local r_calls = 0
+M.resolve_chats({ r_p1, r_p2 }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function(pane, _, claimed)
+    r_calls = r_calls + 1
+    if not claimed["codex:ID1"] then return "ID1", "/f/1.jsonl" end
+    return "ID2", "/f/2.jsonl"
+  end)
+check("resolve_chats: carried pane resolves in Pass 1 and unblocks new pane in same cwd",
+  { r_p1.id, r_p1.argv, r_p2.id, r_p2.session_file, r_calls },
+  { "ID1", { "codex", "-m", "gpt-5" }, "ID2", "/f/2.jsonl", 1 })
+
+local d_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local d_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+M.resolve_chats({ d_p1, d_p2 }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1" } },
+  {},
+  function() return "ID1", "/f/1.jsonl" end)
+check("resolve_chats: claimed ID is never double-assigned to second pane",
+  { d_p1.kind, d_p1.id, d_p2.kind, d_p2.note, d_p2.pending_app },
+  { "chat", "ID1", "program", "conversation unknown", "codex" })
+
+local u_p1 = { kind = "chat", app = "codex", block_id = "u1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local u_p2 = { kind = "chat", app = "codex", block_id = "u2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+local u_calls = 0
+M.resolve_chats({ u_p1, u_p2 }, { ps = {}, now = 1000 }, {}, {}, function()
+  u_calls = u_calls + 1
+  return "ID9", "/f/9.jsonl"
+end)
+check("resolve_chats: two truly unresolved panes in same cwd both stay conversation unknown",
+  { u_p1.kind, u_p1.note, u_p2.kind, u_p2.note, u_calls },
+  { "program", "conversation unknown", "program", "conversation unknown", 0 })
 check("claude slug", M.claude_slug("/Users/me/my.proj"), "-Users-me-my-proj")
 local claude_file = HOME .. "/.claude/projects/-Users-me/cccccccc-4444-4555-8666-dddddddddddd.jsonl"
 check("claude file", (M.claude_session({ claude_file })), "cccccccc-4444-4555-8666-dddddddddddd")

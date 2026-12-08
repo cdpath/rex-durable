@@ -22,6 +22,11 @@ if a.action == "sub" then
       options = { cwd = a.dir .. "/sub-droid", initial_input = q(a.bin .. "/droid")
         .. " --child 5ea1ed00-0000-4000-8000-000000000001\n" },
     } } },
+    { layout = { block = {
+      flavor = "com.superlogical.terminal.shell",
+      options = { cwd = a.dir .. "/sub-codex", initial_input = q(a.bin .. "/codex")
+        .. " --child 60a0d1a0-0000-4000-8000-000000000001\n" },
+    } } },
   } }))
 elseif a.action == "close" then
   for _, s in ipairs(rex.call("session.list").sessions or {}) do

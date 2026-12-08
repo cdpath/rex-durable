@@ -307,9 +307,9 @@ expect "rex do durable_undo_close rejects undeclared arguments via Rex args sche
   sh -c "! '$REX' --autostart=false -S '$SOCK' do durable_undo_close bogus=1 >/dev/null 2>&1"
 
 echo "7. Subagents & many tabs closing at once while Rex keeps running"
-mkdir -p "$T/my proj/sub-droid"
+mkdir -p "$T/my proj/sub-droid" "$T/my proj/sub-codex"
 HOME="$H" R do "$here/test/e2e_more.lua" action=sub "bin=$T/bin" "dir=$T/my proj" >/dev/null
-sleep 2
+sleep 3
 D mode=save
 listing=$(show)
 expect "fx chat running a subagent is saved as the main chat" has_line '^sub 1\.1 chat fx FXP '
@@ -319,6 +319,10 @@ expect "droid chat running a Task subagent is saved as the main chat" \
   has_line '^sub 3\.1 chat droid 00000000-0000-4000-8000-'
 expect "droid Task subagent's newer session is not taken for the chat" \
   lacks_line '^sub 3\.1 chat droid 5ea1ed00-'
+expect "codex chat running a Guardian review sub-thread is saved as the main chat" \
+  has_line '^sub 4\.1 chat codex 00000000-0000-4000-8000-'
+expect "codex Guardian sub-thread's newer rollout is not taken for the chat" \
+  lacks_line '^sub 4\.1 chat codex 60a0d1a0-'
 before_panes=$(printf '%s\n' "$listing" | grep -c '^work ')
 HOME="$H" R do "$here/test/e2e_more.lua" action=close label=work >/dev/null
 sleep 2

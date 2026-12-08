@@ -551,13 +551,40 @@ function M.fx_session(files, home, reader)
   return id, "v2"
 end
 
-function M.codex_session(files, home)
+function M.codex_is_subagent(meta)
+  if type(meta) ~= "table" then return false end
+  local payload = type(meta.payload) == "table" and meta.payload or meta
+  if type(payload.parent_thread_id) == "string" and payload.parent_thread_id ~= "" then return true end
+  if payload.thread_source == "guardian_review" then return true end
+  if type(payload.source) == "table" and payload.source.subagent ~= nil then return true end
+  return false
+end
+
+local function codex_meta(path, reader)
+  local line = (reader or first_line)(path)
+  local ok, meta = pcall(function() return line and rex.json.decode(line) end)
+  if ok and type(meta) == "table" then
+    return type(meta.payload) == "table" and meta.payload or meta
+  end
+end
+
+function M.codex_session(files, home, reader)
+  local fallback_parent
   for _, f in ipairs(list(files)) do
     if under(f, (home or HOME) .. "/.codex/sessions/") then
       local id = f:match("rollout%-.*%-(" .. UUID .. ")%.jsonl$")
-      if id then return id, f end
+      if id then
+        local meta = codex_meta(f, reader)
+        if not M.codex_is_subagent(meta) then
+          return id, f
+        elseif not fallback_parent and meta and type(meta.parent_thread_id) == "string"
+          and meta.parent_thread_id:match("^" .. UUID .. "$") then
+          fallback_parent = meta.parent_thread_id
+        end
+      end
     end
   end
+  if fallback_parent then return fallback_parent, nil end
 end
 
 function M.claude_slug(cwd) return (tostring(cwd or ""):gsub("[^%w]", "-")) end
@@ -1058,13 +1085,6 @@ function M.describe(proc, info, block_id)
   return { kind = "program", cwd = top.cwd or outer.cwd or home, argv = top_argv }
 end
 
-local function codex_cwd(path)
-  local line = first_line(path)
-  local ok, meta = pcall(function() return line and rex.json.decode(line) end)
-  local payload = (ok and type(meta) == "table") and (meta.payload or meta) or {}
-  return payload.cwd
-end
-
 local function pi_header(path)
   local line = first_line(path)
   local ok, meta = pcall(function() return line and rex.json.decode(line) end)
@@ -1106,7 +1126,8 @@ local function realpath_of(dir)
   return rp ~= "" and normalize_cwd(rp) or nil
 end
 
-local function newest_cursor_session(pane, since)
+local function newest_cursor_session(pane, since, claimed)
+  claimed = claimed or {}
   local dirs, dir_set = {}, {}
   local function add_dir(d)
     local norm = normalize_cwd(d)
@@ -1160,15 +1181,17 @@ local function newest_cursor_session(pane, since)
   local times = mtimes(stat_paths)
   local best, best_has_conv, best_time
   for _, e in ipairs(entries) do
-    local t = e.updated_s
-    for _, p in ipairs(e.files) do
-      if times[p] and (not t or times[p] > t) then t = times[p] end
-    end
-    if t and t >= since then
-      if not best
-        or (e.has_conv and not best_has_conv)
-        or (e.has_conv == best_has_conv and t > best_time) then
-        best, best_has_conv, best_time = e, e.has_conv, t
+    if not claimed["cursor-agent:" .. e.id] then
+      local t = e.updated_s
+      for _, p in ipairs(e.files) do
+        if times[p] and (not t or times[p] > t) then t = times[p] end
+      end
+      if t and t >= since then
+        if not best
+          or (e.has_conv and not best_has_conv)
+          or (e.has_conv == best_has_conv and t > best_time) then
+          best, best_has_conv, best_time = e, e.has_conv, t
+        end
       end
     end
   end
@@ -1177,13 +1200,30 @@ local function newest_cursor_session(pane, since)
   return best.id, file_exists(db) and db or (best.subdir .. "/meta.json")
 end
 
-local function newest_session_file(pane, info)
+local function candidate_id(app, path)
+  if app == "claude" then return path:match("/(" .. UUID .. ")%.jsonl$") end
+  if app == "droid" then
+    local header = droid_header(path)
+    return (header and type(header.id) == "string" and header.id ~= "" and header.id)
+      or path:match("/(" .. UUID .. ")%.jsonl$")
+  end
+  if app == "pi" then
+    local header = pi_header(path)
+    return (header and type(header.id) == "string" and header.id ~= "" and header.id)
+      or path:match("_(" .. UUID .. ")%.jsonl$")
+      or path:match("/(" .. UUID .. ")%.jsonl$")
+  end
+  if app == "codex" then return path:match("%-(" .. UUID .. ")%.jsonl$") end
+end
+
+local function newest_session_file(pane, info, claimed)
   if pane.app == "agy" then return nil end
+  claimed = claimed or {}
   local age = (info.ps[pane.pid] or {}).age
     or (pane.started_at and math.max(0, info.now - pane.started_at)) or 0
   local since = info.now - age - 5
   if pane.app == "cursor-agent" then
-    return newest_cursor_session(pane, since)
+    return newest_cursor_session(pane, since, claimed)
   end
   local candidates = {}
   if pane.app == "claude" then
@@ -1207,56 +1247,69 @@ local function newest_session_file(pane, info)
     local minutes = tostring(math.floor(age / 60) + 2)
     for _, path in ipairs(lines(stdout_of({ "find", HOME .. "/.codex/sessions", "-name",
                                             "rollout-*.jsonl", "-mmin", "-" .. minutes }))) do
-      if codex_cwd(path) == pane.cwd then candidates[#candidates + 1] = path end
+      local meta = codex_meta(path)
+      if meta and meta.cwd == pane.cwd and not M.codex_is_subagent(meta) then
+        candidates[#candidates + 1] = path
+      end
     end
   end
-  local best, best_time
+  local best, best_id, best_time
   for path, t in pairs(mtimes(candidates)) do
-    if t >= since and (not best_time or t > best_time) then best, best_time = path, t end
+    if t >= since and (not best_time or t > best_time) then
+      local id = candidate_id(pane.app, path)
+      if id and not claimed[pane.app .. ":" .. id] then
+        best, best_id, best_time = path, id, t
+      end
+    end
   end
   if not best then return nil end
-  if pane.app == "claude" then return best:match("/(" .. UUID .. ")%.jsonl$"), best end
-  if pane.app == "droid" then
-    local header = droid_header(best)
-    local id = (header and type(header.id) == "string" and header.id ~= "" and header.id)
-      or best:match("/(" .. UUID .. ")%.jsonl$")
-    return id, best
-  end
-  if pane.app == "pi" then
-    local header = pi_header(best)
-    local id = (header and type(header.id) == "string" and header.id ~= "" and header.id)
-      or best:match("_(" .. UUID .. ")%.jsonl$")
-      or best:match("/(" .. UUID .. ")%.jsonl$")
-    return id, best
-  end
-  return best:match("%-(" .. UUID .. ")%.jsonl$"), best
+  return best_id, best
 end
 
-local function resolve_chats(pending, info, carried)
+function M.resolve_chats(pending, info, carried, claimed, resolver)
+  info = info or { ps = {}, now = 0 }
   carried = carried or {}
-  local groups = {}
+  claimed = claimed or {}
+  resolver = resolver or newest_session_file
+
+  -- Pass 1: restore carried identities before grouping so already-resolved
+  -- panes in a folder don't inflate group size and block newly opened panes.
+  local unresolved = {}
   for _, pane in ipairs(pending) do
+    local prev = pane.block_id and carried[pane.block_id]
+    if prev and prev.app == pane.app and prev.cwd == pane.cwd and prev.id
+      and (not prev.session_file or file_exists(prev.session_file))
+      and not claimed[pane.app .. ":" .. prev.id] then
+      pane.id, pane.session_file = prev.id, prev.session_file
+      if #list(pane.argv) <= 1 and type(prev.argv) == "table" and #prev.argv > 1 then
+        pane.argv = prev.argv
+      end
+      claimed[pane.app .. ":" .. pane.id] = true
+    else
+      unresolved[#unresolved + 1] = pane
+    end
+  end
+
+  -- Pass 2: group only still-unresolved panes by app + cwd.
+  local groups = {}
+  for _, pane in ipairs(unresolved) do
     local key = pane.app .. "\0" .. tostring(pane.cwd)
     groups[key] = groups[key] or {}
     table.insert(groups[key], pane)
   end
   for _, group in pairs(groups) do
     for _, pane in ipairs(group) do
-      if #group == 1 then pane.id, pane.session_file = newest_session_file(pane, info) end
-      if not pane.id and pane.block_id and carried[pane.block_id] then
-        local prev = carried[pane.block_id]
-        if prev.app == pane.app and prev.cwd == pane.cwd and prev.id
-          and (not prev.session_file or file_exists(prev.session_file)) then
-          pane.id, pane.session_file = prev.id, prev.session_file
-          if #list(pane.argv) <= 1 and type(prev.argv) == "table" and #prev.argv > 1 then
-            pane.argv = prev.argv
-          end
+      if #group == 1 then
+        local id, file = resolver(pane, info, claimed)
+        if id and not claimed[pane.app .. ":" .. id] then
+          pane.id, pane.session_file = id, file
+          claimed[pane.app .. ":" .. id] = true
         end
       end
       if not pane.id then
         if pane.app ~= "agy" then
           pane.pending_app = pane.app
-          pane.started_at = info.now - ((info.ps[pane.pid] or {}).age or 0)
+          pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
         end
         pane.kind, pane.app, pane.session_file = "program", nil, nil
         pane.note = "conversation unknown"
@@ -1386,7 +1439,15 @@ local function collect()
                                   revision = entry.view.revision, windows = windows }
     end
   end
-  resolve_chats(pending, info, carried_chats(status.instance_id))
+  local claimed = {}
+  for _, s in ipairs(sessions) do
+    for _, w in ipairs(s.windows) do
+      for _, pane in ipairs(M.panes(w.layout)) do
+        if pane.kind == "chat" and pane.id then claimed[pane.app .. ":" .. pane.id] = true end
+      end
+    end
+  end
+  M.resolve_chats(pending, info, carried_chats(status.instance_id), claimed)
   for _, s in ipairs(sessions) do
     for _, w in ipairs(s.windows) do
       for _, pane in ipairs(M.panes(w.layout)) do pane.pid = nil end
@@ -1751,7 +1812,7 @@ function M.refresh_closed(entries, snap, resolver, earlier)
     local p = c.pane
     if not live_unknown[c.key] and seen[c.key] == 1 then
       local id, file = resolver({ app = p.pending_app, cwd = p.cwd, argv = p.argv,
-                                  started_at = p.started_at })
+                                  started_at = p.started_at }, claimed)
       if id and not claimed[p.pending_app .. ":" .. id] then
         claimed[p.pending_app .. ":" .. id] = true
         p.kind, p.app, p.id, p.session_file = "chat", p.pending_app, id, file
@@ -1762,8 +1823,8 @@ function M.refresh_closed(entries, snap, resolver, earlier)
   return entries
 end
 
-local function resolve_late(pane)
-  return newest_session_file(pane, { ps = {}, now = os.time() })
+local function resolve_late(pane, claimed)
+  return newest_session_file(pane, { ps = {}, now = os.time() }, claimed)
 end
 
 local function record_closed_tabs(before, snap, now, path)
