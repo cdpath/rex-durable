@@ -62,6 +62,32 @@ end
 check("agy main chat wins over subagent even when subagent listed first",
   { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_reader) },
   { agy_main, agy_base .. "brain/" .. agy_main })
+local function agy_mutual_reader(path)
+  if path:find(agy_main, 1, true) then
+    return '{"step_index":0,"source":"USER_EXPLICIT","content":"run audit"}\n'
+      .. '{"tool_calls":[{"name":"invoke_subagent"}],"content":"conversationId: ' .. agy_sub .. '"}\n'
+      .. '{"content":"[Message] timestamp=2026-12-08T00:00:00Z sender=' .. agy_sub .. ' content=done"}\n'
+  end
+  if path:find(agy_sub, 1, true) then
+    return '{"step_index":0,"content":"boot"}\n'
+      .. '{"step_index":1,"content":"[Message] timestamp=2026-12-08T00:00:00Z sender=' .. agy_main .. ' content=task"}\n'
+  end
+end
+check("agy mutual references: parent wins when subagent listed first",
+  { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_mutual_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
+check("agy mutual references: parent wins when parent listed first",
+  { M.agy_session({ agy_base .. "brain/" .. agy_main, agy_base .. "brain/" .. agy_sub }, HOME, agy_mutual_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
+local function agy_sender_only_reader(path)
+  if path:find(agy_main, 1, true) then
+    return '{"tool_calls":[{"name":"invoke_subagent"}],"content":"conversationId: ' .. agy_sub .. '"}'
+  end
+  return '{"content":"[Message] sender=' .. agy_main .. ' content=task"}'
+end
+check("agy mutual references without USER_EXPLICIT: sender= identifies child",
+  { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_sender_only_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
 
 -- Pi slug & session detection
 check("pi slug normal path", M.pi_slug("/Users/alice/Developer/work/my-app"),
@@ -126,6 +152,49 @@ check("cursor-agent prefers highest updatedAtMs among active chats",
   { M.cursor_agent_session({ cur_base .. cur_id .. "/store.db", cur_base .. cur_id2 .. "/store.db" }, HOME, cur_newer_reader) },
   { cur_id2, cur_base .. cur_id2 .. "/store.db" })
 
+-- Amp session detection
+local amp_id1 = "T-01a239f7-266f-74f2-b463-5043dac540bf"
+local amp_id2 = "T-01a239f7-266f-74f2-b463-5043dac540c0"
+local amp_cache = HOME .. "/.cache"
+local amp_log1 = amp_cache .. "/amp/logs/threads/" .. amp_id1 .. ".log"
+local amp_log2 = amp_cache .. "/amp/logs/threads/" .. amp_id2 .. ".log"
+check("amp single open thread log",
+  { M.amp_session({ "/usr/lib/dyld", amp_log1 }, amp_cache) }, { amp_id1, amp_log1 })
+check("amp trailing slash on cache_dir",
+  { M.amp_session({ amp_log1 }, amp_cache .. "/") }, { amp_id1, amp_log1 })
+check("amp other cache dir ignored",
+  M.amp_session({ "/tmp/other-cache/amp/logs/threads/" .. amp_id1 .. ".log" }, amp_cache), nil)
+check("amp multiple open thread logs picks highest mtime",
+  { M.amp_session({ amp_log1, amp_log2 }, amp_cache, function() return { [amp_log1] = 200, [amp_log2] = 100 } end) },
+  { amp_id1, amp_log1 })
+check("amp multiple open thread logs tie-breaks by later order",
+  { M.amp_session({ amp_log1, amp_log2 }, amp_cache, function() return { [amp_log1] = 200, [amp_log2] = 200 } end) },
+  { amp_id2, amp_log2 })
+
+-- Devin session detection
+local devin_id1 = "voracious-salmon"
+local devin_id2 = "01a239f7-266f-74f2-b463-5043dac540bf"
+local devin_data = HOME .. "/.local/share"
+local devin_lock1 = devin_data .. "/devin/cli/session_locks/" .. devin_id1 .. ".lock"
+local devin_lock2 = devin_data .. "/devin/cli/session_locks/" .. devin_id2 .. ".lock"
+check("devin single open lock file (slug)",
+  { M.devin_session({ devin_lock1 }, devin_data) }, { devin_id1, devin_lock1 })
+check("devin trailing slash on data_dir",
+  { M.devin_session({ devin_lock1 }, devin_data .. "/") }, { devin_id1, devin_lock1 })
+check("devin other data dir ignored",
+  M.devin_session({ "/tmp/other-data/devin/cli/session_locks/" .. devin_id1 .. ".lock" }, devin_data), nil)
+check("devin multiple open lock files picks highest mtime",
+  { M.devin_session({ devin_lock1, devin_lock2 }, devin_data, function() return { [devin_lock1] = 100, [devin_lock2] = 300 } end) },
+  { devin_id2, devin_lock2 })
+
+-- Child PID parsing
+check("parse_child_pids filters to requested parents",
+  M.parse_child_pids("  101 100\n  102 100\n  201 200\n  301 1\n", { [100] = true }),
+  { [100] = { 101, 102 } })
+check("parse_child_pids returns all parents when filter is nil",
+  M.parse_child_pids("  101 100\n  201 200\n", nil),
+  { [100] = { 101 }, [200] = { 201 } })
+
 -- Many tabs closed at once
 local function snap_with(tabs, chats)
   local windows = {}
@@ -186,7 +255,137 @@ check("fx v2 lock", { M.fx_session({ "/x", HOME .. "/.fx/sessions/v2/Xy7_q-Z/loc
 check("fx v1 lock", { M.fx_session({ HOME .. "/.fx/sessions/AbC123/session.lock" }) }, { "AbC123", "v1" })
 check("fx other profile", M.fx_session({ "/tmp/aig-fx-home/.fx/sessions/v2/X/lock" }), nil)
 local rollout = HOME .. "/.codex/sessions/2026/11/13/rollout-2026-11-13T10-00-00-aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb.jsonl"
+local guardian_rollout = HOME .. "/.codex/sessions/2026/11/13/rollout-2026-11-13T10-01-00-60a0d1a0-1111-4222-8333-bbbbbbbbbbbb.jsonl"
 check("codex rollout", (M.codex_session({ rollout })), "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb")
+check("codex_is_subagent: normal user thread is false",
+  M.codex_is_subagent({ type = "session_meta", payload = { id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", cwd = "/w" } }), false)
+check("codex_is_subagent: guardian_review with parent_thread_id is true",
+  M.codex_is_subagent({ type = "session_meta", payload = {
+    id = "60a0d1a0-1111-4222-8333-bbbbbbbbbbbb",
+    parent_thread_id = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb",
+    thread_source = "guardian_review",
+    source = { subagent = { other = "guardian" } },
+  } }), true)
+check("codex_is_subagent: direct payload with source.subagent is true",
+  M.codex_is_subagent({ source = { subagent = "review" } }), true)
+check("codex_is_subagent: source.subagent false is false",
+  M.codex_is_subagent({ source = { subagent = false } }), false)
+check("codex_is_subagent: thread_source guardian_review alone is true",
+  M.codex_is_subagent({ thread_source = "guardian_review" }), true)
+check("codex_is_subagent: nil or non-table is false",
+  { M.codex_is_subagent(nil), M.codex_is_subagent("bad") }, { false, false })
+local function codex_guardian_reader(path)
+  if path == guardian_rollout then
+    return '{"type":"session_meta","payload":{"id":"60a0d1a0-1111-4222-8333-bbbbbbbbbbbb","parent_thread_id":"aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb","thread_source":"guardian_review","source":{"subagent":{"other":"guardian"}}}}'
+  end
+  return '{"type":"session_meta","payload":{"id":"aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb","cwd":"/w"}}'
+end
+check("codex_session skips guardian rollout when main rollout also open",
+  { M.codex_session({ guardian_rollout, rollout }, HOME, codex_guardian_reader) },
+  { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", rollout })
+check("codex_session falls back to parent_thread_id when only guardian rollout open",
+  { M.codex_session({ guardian_rollout }, HOME, codex_guardian_reader) },
+  { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", nil })
+
+-- resolve_chats
+local single_new = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+M.resolve_chats({ single_new }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function() return "ID2", "/f/2.jsonl" end)
+check("resolve_chats: single-pane /new updates to newer unclaimed session instead of locking to carried ID",
+  { single_new.kind, single_new.id, single_new.session_file },
+  { "chat", "ID2", "/f/2.jsonl" })
+
+local single_idle = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+M.resolve_chats({ single_idle }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function() return nil end)
+check("resolve_chats: single-pane idle falls back to carried ID and argv",
+  { single_idle.kind, single_idle.id, single_idle.argv },
+  { "chat", "ID1", { "codex", "-m", "gpt-5" } })
+
+local r_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local r_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+local r_calls, r_saw_claimed = 0, false
+M.resolve_chats({ r_p1, r_p2 }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function(pane, _, claimed)
+    r_calls = r_calls + 1
+    r_saw_claimed = claimed["codex:ID1"] == true
+    if not claimed["codex:ID1"] then return "ID1", "/f/1.jsonl" end
+    return "ID2", "/f/2.jsonl"
+  end)
+check("resolve_chats: multi-pane carries existing tab and resolves new tab with claimed map",
+  { r_p1.id, r_p1.argv, r_p2.id, r_p2.session_file, r_calls, r_saw_claimed },
+  { "ID1", { "codex", "-m", "gpt-5" }, "ID2", "/f/2.jsonl", 1, true })
+
+local d_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local d_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+M.resolve_chats({ d_p1, d_p2 }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1" } },
+  {},
+  function() return "ID1", "/f/1.jsonl" end)
+check("resolve_chats: claimed ID is never double-assigned to second pane",
+  { d_p1.kind, d_p1.id, d_p2.kind, d_p2.note, d_p2.pending_app },
+  { "chat", "ID1", "program", "conversation unknown", "codex" })
+
+local u_p1 = { kind = "chat", app = "codex", block_id = "u1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+local u_p2 = { kind = "chat", app = "codex", block_id = "u2", cwd = "/proj", argv = { "codex" }, pid = 2 }
+local u_calls = 0
+M.resolve_chats({ u_p1, u_p2 }, { ps = {}, now = 1000 }, {}, {}, function()
+  u_calls = u_calls + 1
+  return "ID9", "/f/9.jsonl"
+end)
+check("resolve_chats: two truly unresolved panes in same cwd both stay conversation unknown",
+  { u_p1.kind, u_p1.note, u_p2.kind, u_p2.note, u_calls },
+  { "program", "conversation unknown", "program", "conversation unknown", 0 })
+
+local nfb_amp = { kind = "chat", app = "amp", block_id = "a1", cwd = "/proj", argv = { "amp" }, pid = 3 }
+local nfb_devin = { kind = "chat", app = "devin", block_id = "dv1", cwd = "/proj", argv = { "devin" }, pid = 4 }
+local nfb_calls = 0
+M.resolve_chats({ nfb_amp, nfb_devin }, { ps = {}, now = 1000 }, {}, {}, function()
+  nfb_calls = nfb_calls + 1
+  return "SHOULD_NOT_BE_CALLED", "/f/x"
+end)
+check("resolve_chats: no_file_fallback apps downgrade without pending_app or resolver call",
+  { nfb_amp.kind, nfb_amp.note, nfb_amp.pending_app,
+    nfb_devin.kind, nfb_devin.note, nfb_devin.pending_app, nfb_calls },
+  { "program", "conversation unknown", nil, "program", "conversation unknown", nil, 0 })
+
+-- prune_reopened
+local pr_snap = {
+  server = { instance_id = "inst-1" },
+  sessions = { { windows = {
+    { layout = { pane = { block_id = "b_chat", kind = "chat", app = "codex", id = "ID1" } } },
+    { layout = { pane = { block_id = "b_shell_fresh", kind = "shell", cwd = "/w" } } },
+    { layout = { pane = { block_id = "b_shell_stale", kind = "shell", cwd = "/w" } } },
+    { layout = { pane = { block_id = "b_other", kind = "program", argv = { "vim" } } } },
+  } } },
+}
+local pr_state = {
+  reopened_instance = "inst-1",
+  reopened = {
+    b_chat = { app = "codex", id = "ID1", at = 1000 },
+    b_gone = { app = "codex", id = "ID2", at = 1000 },
+    b_shell_fresh = { app = "codex", id = "ID3", at = 1000 },
+    b_shell_stale = { app = "codex", id = "ID4", at = 950 },
+    b_other = { app = "codex", id = "ID5", at = 1000 },
+  },
+}
+local pr_changed = M.prune_reopened(pr_snap, pr_state, 1020)
+check("prune_reopened: prunes resolved chat, gone block, non-matching program, and expired shell; keeps fresh shell",
+  { pr_changed, pr_state.reopened.b_chat, pr_state.reopened.b_gone, pr_state.reopened.b_shell_stale,
+    pr_state.reopened.b_other, pr_state.reopened.b_shell_fresh and pr_state.reopened.b_shell_fresh.id },
+  { true, nil, nil, nil, nil, "ID3" })
+check("prune_reopened: second pass with no stale entries returns false",
+  M.prune_reopened(pr_snap, pr_state, 1025), false)
+check("prune_reopened: ignores different server instance",
+  M.prune_reopened({ server = { instance_id = "inst-other" }, sessions = {} }, pr_state, 2000), false)
+check("prune_reopened: preserves fresh shell entry after ignored instance check",
+  pr_state.reopened.b_shell_fresh and pr_state.reopened.b_shell_fresh.id, "ID3")
 check("claude slug", M.claude_slug("/Users/me/my.proj"), "-Users-me-my-proj")
 local claude_file = HOME .. "/.claude/projects/-Users-me/cccccccc-4444-4555-8666-dddddddddddd.jsonl"
 check("claude file", (M.claude_session({ claude_file })), "cccccccc-4444-4555-8666-dddddddddddd")
@@ -216,6 +415,24 @@ check("cursor-agent -w does not swallow resume UUID",
   M.argv_session("cursor-agent", { "agent", "resume", "-w", cur_id }), cur_id)
 check("cursor-agent --workspace UUID is not mistaken for resume",
   M.argv_session("cursor-agent", { "agent", "--workspace", cur_id }), nil)
+check("amp threads continue with thread id",
+  M.argv_session("amp", { "amp", "threads", "continue", amp_id1 }), amp_id1)
+check("amp threads c with options and ampcode URL",
+  M.argv_session("amp", { "amp", "--model", "opus", "threads", "c", "https://ampcode.com/threads/" .. amp_id1 }), amp_id1)
+check("amp threads continue without id returns nil",
+  M.argv_session("amp", { "amp", "threads", "continue" }), nil)
+check("amp threads list returns nil",
+  M.argv_session("amp", { "amp", "threads", "list" }), nil)
+check("devin --resume slug",
+  M.argv_session("devin", { "devin", "--resume", devin_id1 }), devin_id1)
+check("devin -r slug",
+  M.argv_session("devin", { "devin", "-r", devin_id1 }), devin_id1)
+check("devin --resume=uuid",
+  M.argv_session("devin", { "devin", "--model", "opus", "--resume=" .. devin_id2 }), devin_id2)
+check("devin -r=slug",
+  M.argv_session("devin", { "devin", "-r=" .. devin_id1 }), devin_id1)
+check("devin --resume followed by flag returns nil",
+  M.argv_session("devin", { "devin", "--resume", "--sandbox" }), nil)
 check("claude via node", M.is_app("claude", "node", { "node", "/usr/local/bin/claude" }), true)
 check("pi via node", M.is_app("pi", "node", { "node", "/Users/me/.bun/bin/pi" }), true)
 check("pi via bun package", M.is_app("pi", "bun", { "bun", "/opt/pi-coding-agent/dist/cli.js" }), true)
@@ -297,6 +514,14 @@ check("cursor-agent --worktree=val and bare --worktree before resume",
   cmd({ app = "cursor-agent", id = cur_id,
         argv = { "agent", "--worktree=feat-y", "--worktree", "resume", cur_id } }),
   "agent --worktree=feat-y --worktree --resume " .. cur_id)
+check("amp resume keeps model, mode, fast and drops old thread args",
+  cmd({ app = "amp", id = amp_id2,
+        argv = { "amp", "--model", "opus", "-m", "smart", "--fast", "threads", "c", amp_id1 } }),
+  "amp --model opus -m smart --fast threads continue " .. amp_id2)
+check("devin resume keeps model, permission-mode, sandbox and drops old -r",
+  cmd({ app = "devin", id = devin_id1,
+        argv = { "devin", "--model", "claude-opus-4", "--permission-mode", "auto", "--sandbox", "-r", "old-slug" } }),
+  "devin --model claude-opus-4 --permission-mode auto --sandbox --resume " .. devin_id1)
 check("quote spaces", M.join({ "cd", "/a b/it's" }), "cd '/a b/it'\\''s'")
 
 -- Block record from Pi extension (verified by PID, recovers flags hidden by process.title)
@@ -384,6 +609,141 @@ local other_agent_desc = M.describe({
 check("unrelated agent binary without corroboration is saved as program",
   { other_agent_desc.kind, other_agent_desc.argv }, { "program", { "agent", "--port", "8080" } })
 
+-- Amp describe
+local amp_chat_desc = M.describe({
+  foreground = { pid = 90000030, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000030] = { age = 10, args = "amp --model opus --fast" } },
+  files = { [90000030] = { amp_log1 } }, now = os.time(),
+})
+check("describe amp interactive chat from thread log",
+  { amp_chat_desc.kind, amp_chat_desc.app, amp_chat_desc.id, cmd(amp_chat_desc) },
+  { "chat", "amp", amp_id1, "amp --model opus --fast threads continue " .. amp_id1 })
+
+local amp_threads_cont_desc = M.describe({
+  foreground = { pid = 90000031, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000031] = { age = 10, args = "amp threads continue " .. amp_id1 } },
+  files = {}, now = os.time(),
+})
+check("describe amp threads continue is a chat",
+  { amp_threads_cont_desc.kind, amp_threads_cont_desc.app, amp_threads_cont_desc.id },
+  { "chat", "amp", amp_id1 })
+
+local amp_exec_desc = M.describe({
+  foreground = { pid = 90000032, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000032] = { age = 10, args = "amp -x hello" } },
+  files = {}, now = os.time(),
+})
+check("describe amp -x is non-chat program",
+  { amp_exec_desc.kind, amp_exec_desc.argv }, { "program", { "amp", "-x", "hello" } })
+
+local amp_bare_threads = M.describe({
+  foreground = { pid = 90000033, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000033] = { age = 10, args = "amp threads" } },
+  files = {}, now = os.time(),
+})
+check("describe bare amp threads is non-chat program",
+  { amp_bare_threads.kind, amp_bare_threads.argv }, { "program", { "amp", "threads" } })
+
+local amp_threads_list = M.describe({
+  foreground = { pid = 90000034, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000034] = { age = 10, args = "amp threads list" } },
+  files = {}, now = os.time(),
+})
+check("describe amp threads list is non-chat program",
+  { amp_threads_list.kind, amp_threads_list.argv }, { "program", { "amp", "threads", "list" } })
+
+local amp_mcp_desc = M.describe({
+  foreground = { pid = 90000035, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000035] = { age = 10, args = "amp mcp" } },
+  files = {}, now = os.time(),
+})
+check("describe amp mcp subcommand is non-chat program",
+  { amp_mcp_desc.kind, amp_mcp_desc.argv }, { "program", { "amp", "mcp" } })
+
+-- Devin describe
+local devin_chat_desc = M.describe({
+  foreground = { pid = 90000040, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000040] = { age = 10, args = "devin --model claude-opus-4 --sandbox" } },
+  files = { [90000041] = { devin_lock1 } },
+  children = { [90000040] = { 90000041 } },
+  now = os.time(),
+})
+check("describe devin chat reads session lock from child pid",
+  { devin_chat_desc.kind, devin_chat_desc.app, devin_chat_desc.id, cmd(devin_chat_desc) },
+  { "chat", "devin", devin_id1, "devin --model claude-opus-4 --sandbox --resume " .. devin_id1 })
+
+local devin_fg_acp_desc = M.describe({
+  foreground = { pid = 90000041, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000040, name = "devin", cwd = "/w" }, { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = {
+    [90000040] = { age = 10, args = "devin --sandbox" },
+    [90000041] = { age = 9, args = "devin acp --process-model=in-process" },
+  },
+  files = { [90000041] = { devin_lock1 } },
+  children = { [90000040] = { 90000041 } },
+  now = os.time(),
+})
+check("describe devin still resolves parent chat when child devin acp is in foreground",
+  { devin_fg_acp_desc.kind, devin_fg_acp_desc.app, devin_fg_acp_desc.id },
+  { "chat", "devin", devin_id1 })
+
+local devin_print_desc = M.describe({
+  foreground = { pid = 90000042, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000042] = { age = 10, args = "devin -p hello" } },
+  files = {}, now = os.time(),
+})
+check("describe devin -p is non-chat program",
+  { devin_print_desc.kind, devin_print_desc.argv }, { "program", { "devin", "-p", "hello" } })
+
+local devin_doctor_desc = M.describe({
+  foreground = { pid = 90000043, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000043] = { age = 10, args = "devin doctor" } },
+  files = {}, now = os.time(),
+})
+check("describe devin doctor subcommand is non-chat program",
+  { devin_doctor_desc.kind, devin_doctor_desc.argv }, { "program", { "devin", "doctor" } })
+
+local devin_resume_sandbox = M.describe({
+  foreground = { pid = 90000044, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000044] = { age = 10, args = "devin --resume sandbox" } },
+  files = {}, now = os.time(),
+})
+check("describe devin --resume sandbox stays chat and extracts id",
+  { devin_resume_sandbox.kind, devin_resume_sandbox.app, devin_resume_sandbox.id },
+  { "chat", "devin", "sandbox" })
+
+local devin_r_cloud = M.describe({
+  foreground = { pid = 90000045, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000045] = { age = 10, args = "devin -r cloud" } },
+  files = {}, now = os.time(),
+})
+check("describe devin -r cloud stays chat and extracts id",
+  { devin_r_cloud.kind, devin_r_cloud.app, devin_r_cloud.id },
+  { "chat", "devin", "cloud" })
+
 rex.exec({ "rm", "-rf", tmp_state })
 
 local sum_snap = { sessions = { { label = "work", windows = {
@@ -391,9 +751,12 @@ local sum_snap = { sessions = { { label = "work", windows = {
     before = { pane = { kind = "chat", app = "pi", id = pi_id } },
     after = { pane = { kind = "chat", app = "agy", id = agy_main } } } } },
   { layout = { pane = { kind = "chat", app = "cursor-agent", id = cur_id } } },
+  { layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = { pane = { kind = "chat", app = "amp", id = amp_id1 } },
+    after = { pane = { kind = "chat", app = "devin", id = devin_id1 } } } } },
 } } } }
-check("summary lists pi, agy, and cursor-agent", (M.summary(sum_snap)),
-  "1 sessions, 2 tabs, 3 chats (1 pi, 1 agy, 1 cursor-agent), 0 other programs")
+check("summary lists pi, agy, cursor-agent, amp, and devin", (M.summary(sum_snap)),
+  "1 sessions, 3 tabs, 5 chats (1 pi, 1 agy, 1 cursor-agent, 1 amp, 1 devin), 0 other programs")
 
 -- What a tab runs (process IDs above any real pid_max, so /proc never answers)
 local proc = {
@@ -444,6 +807,9 @@ local saved = { sessions = {
     { layout = leaf({ block_id = "b3", kind = "chat", app = "fx", id = "B", store = "v2", argv = { "fx" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b4", kind = "chat", app = "fx", id = "C", store = "v2", argv = { "fx" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b5", kind = "chat", app = "agy", id = agy_main, argv = { "agy" }, cwd = "/other" }) },
+    { layout = { split = { direction = "horizontal", ratio = 0.5,
+      before = leaf({ block_id = "b6", kind = "chat", app = "amp", id = amp_id1, argv = { "amp", "--fast" }, cwd = "/w" }),
+      after = leaf({ block_id = "b7", kind = "chat", app = "devin", id = devin_id1, argv = { "devin", "--sandbox" }, cwd = "/w" }) } } },
   } },
   { session_id = "gone", label = "renamed-elsewhere", windows = {
     { layout = leaf({ block_id = "x1", kind = "chat", app = "pi", id = pi_id, argv = { "pi" }, cwd = "/w" }) },
@@ -457,6 +823,9 @@ local live = { sessions = {
     { layout = leaf({ block_id = "b3", kind = "program", argv = { "vim" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b4", kind = "shell", cwd = "/w" }) },
     { layout = leaf({ block_id = "b5", kind = "shell", cwd = "/w" }) },
+    { layout = { split = { direction = "horizontal", ratio = 0.5,
+      before = leaf({ block_id = "b6", kind = "shell", cwd = "/w" }),
+      after = leaf({ block_id = "b7", kind = "shell", cwd = "/w" }) } } },
   } },
   { session_id = "new-id", label = "renamed-elsewhere", windows = {
     { layout = leaf({ block_id = "y1", kind = "shell", cwd = "/w" }) },
@@ -480,6 +849,8 @@ check("reopen plan", writes, {
   "b1=fx --resume A\n",
   "b2=sleep 4242",
   "b5=cd /other && agy --conversation " .. agy_main .. "\n",
+  "b6=amp --fast threads continue " .. amp_id1 .. "\n",
+  "b7=devin --sandbox --resume " .. devin_id1 .. "\n",
   "y1=pi --session " .. pi_id .. "\n",
 })
 check("reopen notes", notes, {
@@ -487,7 +858,7 @@ check("reopen notes", notes, {
   "work tab 3: fx chat C is already open",
 })
 writes = plan({}, { programs = false })
-check("programs=false only reopens chats", #writes, 4)
+check("programs=false only reopens chats", #writes, 6)
 live.sessions[1].windows[1].layout.split.before.pane = { block_id = "b1", kind = "chat", app = "fx", id = "A" }
 writes = plan({}, { programs = true })
 check("a chat already in its tab is left alone", writes[1], "b2=sleep 4242")
@@ -715,6 +1086,16 @@ rc = M.refresh_closed({ { kind = "session", session = { windows = { { layout = {
   live_snap({}), late)
 check("refresh_closed: also upgrades panes inside a closed session",
   rc[1].session.windows[1].layout.pane.id, "CODEX1")
+
+rc = M.refresh_closed({ closed_win(unknown_pane("b1", "/w")) },
+  live_snap({ { kind = "chat", app = "codex", id = "CODEX1", cwd = "/w" } }),
+  function(_, claimed)
+    if not claimed["codex:CODEX1"] then return "CODEX1", "/f/rollout-CODEX1.jsonl" end
+    return "CODEX2", "/f/rollout-CODEX2.jsonl"
+  end)
+check("refresh_closed: passes claimed map to resolver so claimed rollout is skipped for unclaimed one",
+  { rc[1].window.layout.pane.kind, rc[1].window.layout.pane.id, rc[1].window.layout.pane.session_file },
+  { "chat", "CODEX2", "/f/rollout-CODEX2.jsonl" })
 
 check("is_background_holder: codex app-server daemon holds rollouts for exited chats",
   { M.is_background_holder("/Users/me/.codex/packages/app-server-daemon/releases/0.171.0/bin/codex app-server --listen unix:// --managed-daemon"),

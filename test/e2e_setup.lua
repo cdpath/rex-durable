@@ -1,5 +1,5 @@
 -- End-to-end test setup: two sessions with fake chats (fx, codex, claude, pi,
--- agy, droid, cursor-agent, agent), a generic program, and a plain shell.
+-- agy, droid, cursor-agent, agent, amp, devin), a generic program, and a plain shell.
 -- Run by test/e2e.sh as: rex do test/e2e_setup.lua bin=DIR dir=DIR [other=DIR]
 
 local bin, dir, other = rex.args.bin, rex.args.dir, rex.args.other
@@ -27,6 +27,9 @@ local work_windows = {
   { layout = { split = { direction = "horizontal", ratio = 0.5,
     before = tab(q(bin .. "/cursor-agent") .. " --model opus"),
     after = tab(q(bin .. "/agent") .. " --yolo --api-key secret123") } } },
+  { layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = tab(q(bin .. "/amp") .. " --model opus --fast"),
+    after = tab(q(bin .. "/devin") .. " --model claude-opus-4 --sandbox") } } },
 }
 if other and other ~= "" then
   work_windows[#work_windows + 1] = { layout = tab(q(other .. "/agent") .. " --port 8080") }
