@@ -632,22 +632,45 @@ function M.agy_session(files, home, reader)
   if #ids == 0 then return nil end
   if #ids == 1 then return ids[1], base .. "brain/" .. ids[1] end
   local read_all = reader or read_file
-  local transcripts = {}
+  local transcripts, explicit_root, parent_of = {}, {}, {}
+  local has_explicit_root = false
   for _, id in ipairs(ids) do
-    transcripts[id] = read_all(base .. "brain/" .. id .. "/.system_generated/logs/transcript.jsonl") or ""
+    local text = read_all(base .. "brain/" .. id .. "/.system_generated/logs/transcript.jsonl") or ""
+    transcripts[id] = text
+    if text:match('"source"%s*:%s*"USER_EXPLICIT"') then
+      explicit_root[id] = true
+      has_explicit_root = true
+    end
+    local sender = text:match("sender=(" .. UUID .. ")")
+    if sender and sender ~= id and not explicit_root[id] then
+      parent_of[id] = sender
+    end
   end
   local roots = {}
   for _, candidate in ipairs(ids) do
     local is_child = false
-    for _, other in ipairs(ids) do
-      if other ~= candidate and transcripts[other]:find(candidate, 1, true) then
+    if not explicit_root[candidate] then
+      if parent_of[candidate] and (seen[parent_of[candidate]] or has_explicit_root) then
         is_child = true
-        break
+      else
+        for _, other in ipairs(ids) do
+          if other ~= candidate and transcripts[other]:find(candidate, 1, true) then
+            local mutual = transcripts[candidate]:find(other, 1, true) ~= nil
+            if not mutual or explicit_root[other] then
+              is_child = true
+              break
+            end
+          end
+        end
       end
     end
     if not is_child then roots[#roots + 1] = candidate end
   end
-  local chosen = roots[1] or ids[1]
+  local chosen
+  for _, id in ipairs(roots) do
+    if explicit_root[id] then chosen = id break end
+  end
+  chosen = chosen or roots[1] or ids[1]
   return chosen, base .. "brain/" .. chosen
 end
 

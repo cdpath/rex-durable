@@ -62,6 +62,32 @@ end
 check("agy main chat wins over subagent even when subagent listed first",
   { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_reader) },
   { agy_main, agy_base .. "brain/" .. agy_main })
+local function agy_mutual_reader(path)
+  if path:find(agy_main, 1, true) then
+    return '{"step_index":0,"source":"USER_EXPLICIT","content":"run audit"}\n'
+      .. '{"tool_calls":[{"name":"invoke_subagent"}],"content":"conversationId: ' .. agy_sub .. '"}\n'
+      .. '{"content":"[Message] timestamp=2026-12-08T00:00:00Z sender=' .. agy_sub .. ' content=done"}\n'
+  end
+  if path:find(agy_sub, 1, true) then
+    return '{"step_index":0,"content":"boot"}\n'
+      .. '{"step_index":1,"content":"[Message] timestamp=2026-12-08T00:00:00Z sender=' .. agy_main .. ' content=task"}\n'
+  end
+end
+check("agy mutual references: parent wins when subagent listed first",
+  { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_mutual_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
+check("agy mutual references: parent wins when parent listed first",
+  { M.agy_session({ agy_base .. "brain/" .. agy_main, agy_base .. "brain/" .. agy_sub }, HOME, agy_mutual_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
+local function agy_sender_only_reader(path)
+  if path:find(agy_main, 1, true) then
+    return '{"tool_calls":[{"name":"invoke_subagent"}],"content":"conversationId: ' .. agy_sub .. '"}'
+  end
+  return '{"content":"[Message] sender=' .. agy_main .. ' content=task"}'
+end
+check("agy mutual references without USER_EXPLICIT: sender= identifies child",
+  { M.agy_session({ agy_base .. "brain/" .. agy_sub, agy_base .. "brain/" .. agy_main }, HOME, agy_sender_only_reader) },
+  { agy_main, agy_base .. "brain/" .. agy_main })
 
 -- Pi slug & session detection
 check("pi slug normal path", M.pi_slug("/Users/alice/Developer/work/my-app"),

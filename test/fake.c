@@ -173,16 +173,24 @@ int main(int argc, char **argv) {
 
   if (!strcmp(app, "agy")) {
     if (child[0]) {
-      char sdir[4096];
+      char sdir[4096], sldir[4096], slfile[4608], sline[512];
       snprintf(sdir, sizeof sdir, "%s/.gemini/antigravity-cli/brain/%s", FAKE_HOME, child);
       make_dirs(sdir);
       if (open(sdir, O_RDONLY) < 0) return 1;
-      char ldir[4096], lfile[4608], line[512];
+      snprintf(sldir, sizeof sldir, "%s/.system_generated/logs", sdir);
+      make_dirs(sldir);
+      snprintf(slfile, sizeof slfile, "%s/transcript.jsonl", sldir);
+      snprintf(sline, sizeof sline,
+               "{\"step_index\":0,\"content\":\"boot\"}\n"
+               "{\"step_index\":1,\"content\":\"[Message] sender=%s content=task\"}\n", id);
+      write_new(slfile, sline);
+      char ldir[4096], lfile[4608], line[1024];
       snprintf(ldir, sizeof ldir, "%s/.gemini/antigravity-cli/brain/%s/.system_generated/logs",
                FAKE_HOME, id);
       make_dirs(ldir);
       snprintf(lfile, sizeof lfile, "%s/transcript.jsonl", ldir);
       snprintf(line, sizeof line,
+               "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"content\":\"start\"}\n"
                "{\"tool_calls\":[{\"name\":\"invoke_subagent\"}],\"content\":\"%s\"}\n", child);
       write_new(lfile, line);
     }
