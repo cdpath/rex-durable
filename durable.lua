@@ -177,6 +177,9 @@ M.CHATS = {
       ["--model"] = true, ["--permission-mode"] = true, ["--config"] = true,
       ["--verbosity"] = true, ["--process-model"] = true, ["--respect-workspace-trust"] = true,
     },
+    ignore_values = {
+      ["-r"] = true, ["--resume"] = true,
+    },
     switches = {
       ["--sandbox"] = true, ["--cloud"] = true,
     },
@@ -387,23 +390,12 @@ local function processes(pids)
 end
 
 function M.parse_child_pids(text, parents)
-  local want
-  if type(parents) == "table" then
-    want = {}
-    for k, v in pairs(parents) do
-      if type(v) == "number" then
-        want[v] = true
-      elseif v then
-        want[tonumber(k)] = true
-      end
-    end
-  end
   local out = {}
   for _, line in ipairs(lines(text)) do
     local pid, ppid = line:match("^%s*(%d+)%s+(%d+)%s*$")
     if pid then
       pid, ppid = tonumber(pid), tonumber(ppid)
-      if not want or want[ppid] then
+      if not parents or parents[ppid] then
         out[ppid] = out[ppid] or {}
         table.insert(out[ppid], pid)
       end
@@ -638,7 +630,7 @@ function M.codex_is_subagent(meta)
   local payload = type(meta.payload) == "table" and meta.payload or meta
   if type(payload.parent_thread_id) == "string" and payload.parent_thread_id ~= "" then return true end
   if payload.thread_source == "guardian_review" then return true end
-  if type(payload.source) == "table" and payload.source.subagent ~= nil then return true end
+  if type(payload.source) == "table" and payload.source.subagent then return true end
   return false
 end
 
@@ -741,45 +733,40 @@ function M.agy_session(files, home, reader)
   if #ids == 0 then return nil end
   if #ids == 1 then return ids[1], base .. "brain/" .. ids[1] end
   local read_all = reader or read_file
-  local transcripts, explicit_root, parent_of = {}, {}, {}
-  local has_explicit_root = false
+  local transcripts, explicit_roots, parent_of = {}, {}, {}
   for _, id in ipairs(ids) do
     local text = read_all(base .. "brain/" .. id .. "/.system_generated/logs/transcript.jsonl") or ""
     transcripts[id] = text
     if text:match('"source"%s*:%s*"USER_EXPLICIT"') then
-      explicit_root[id] = true
-      has_explicit_root = true
-    end
-    local sender = text:match("sender=(" .. UUID .. ")")
-    if sender and sender ~= id and not explicit_root[id] then
-      parent_of[id] = sender
+      explicit_roots[#explicit_roots + 1] = id
+    else
+      local sender = text:match("sender=(" .. UUID .. ")")
+      if sender and sender ~= id then
+        parent_of[id] = sender
+      end
     end
   end
+  if #explicit_roots == 1 then
+    return explicit_roots[1], base .. "brain/" .. explicit_roots[1]
+  end
+  local candidates = #explicit_roots > 1 and explicit_roots or ids
   local roots = {}
-  for _, candidate in ipairs(ids) do
+  for _, candidate in ipairs(candidates) do
     local is_child = false
-    if not explicit_root[candidate] then
-      if parent_of[candidate] and (seen[parent_of[candidate]] or has_explicit_root) then
-        is_child = true
-      else
-        for _, other in ipairs(ids) do
-          if other ~= candidate and transcripts[other]:find(candidate, 1, true) then
-            local mutual = transcripts[candidate]:find(other, 1, true) ~= nil
-            if not mutual or explicit_root[other] then
-              is_child = true
-              break
-            end
-          end
+    if parent_of[candidate] and seen[parent_of[candidate]] then
+      is_child = true
+    else
+      for _, other in ipairs(candidates) do
+        if other ~= candidate and transcripts[other]:find(candidate, 1, true)
+          and not transcripts[candidate]:find(other, 1, true) then
+          is_child = true
+          break
         end
       end
     end
     if not is_child then roots[#roots + 1] = candidate end
   end
-  local chosen
-  for _, id in ipairs(roots) do
-    if explicit_root[id] then chosen = id break end
-  end
-  chosen = chosen or roots[1] or ids[1]
+  local chosen = roots[1] or candidates[1]
   return chosen, base .. "brain/" .. chosen
 end
 
@@ -845,15 +832,15 @@ function M.cursor_agent_session(files, home, reader)
 end
 
 local function amp_cache_dir(cache_dir)
-  if cache_dir and cache_dir ~= "" then return cache_dir end
+  if cache_dir and cache_dir ~= "" then return normalize_cwd(cache_dir) end
   local env = os.getenv("XDG_CACHE_HOME")
-  return (env and env ~= "") and env or (HOME .. "/.cache")
+  return normalize_cwd((env and env ~= "") and env or (HOME .. "/.cache"))
 end
 
 local function devin_data_dir(data_dir)
-  if data_dir and data_dir ~= "" then return data_dir end
+  if data_dir and data_dir ~= "" then return normalize_cwd(data_dir) end
   local env = os.getenv("XDG_DATA_HOME")
-  return (env and env ~= "") and env or (HOME .. "/.local/share")
+  return normalize_cwd((env and env ~= "") and env or (HOME .. "/.local/share"))
 end
 
 local function newest_match(found, mtime_fn)
@@ -873,7 +860,8 @@ local function newest_match(found, mtime_fn)
 end
 
 function M.amp_session(files, cache_dir, mtime_fn)
-  local base = amp_cache_dir(cache_dir) .. "/amp/logs/threads/"
+  local dir = amp_cache_dir(cache_dir)
+  local base = (dir == "/" and "" or dir) .. "/amp/logs/threads/"
   local found, seen = {}, {}
   for _, f in ipairs(list(files)) do
     local rest = under(f, base)
@@ -889,7 +877,8 @@ function M.amp_session(files, cache_dir, mtime_fn)
 end
 
 function M.devin_session(files, data_dir, mtime_fn)
-  local base = devin_data_dir(data_dir) .. "/devin/cli/session_locks/"
+  local dir = devin_data_dir(data_dir)
+  local base = (dir == "/" and "" or dir) .. "/devin/cli/session_locks/"
   local found, seen = {}, {}
   for _, f in ipairs(list(files)) do
     local rest = under(f, base)
@@ -1004,6 +993,7 @@ local function is_non_chat_argv(app, argv)
   end
   local values = spec.values or {}
   local secret_values = spec.secret_values or {}
+  local ignore_values = spec.ignore_values or {}
   local optional_values = spec.optional_values or {}
   local i = args_start(app, argv)
   local first_pos, sub_actions
@@ -1014,6 +1004,12 @@ local function is_non_chat_argv(app, argv)
     if non_chat_flags[name] then return true end
     if values[name] or secret_values[name] then
       i = i + (a == name and 2 or 1)
+    elseif ignore_values[name] then
+      if a == name and type(argv[i + 1]) == "string" and argv[i + 1]:sub(1, 1) ~= "-" then
+        i = i + 2
+      else
+        i = i + 1
+      end
     elseif optional_values[name] then
       if a == name and optional_value_arg(argv[i + 1]) then
         i = i + 2
@@ -1515,55 +1511,81 @@ local function newest_session_file(pane, info, claimed)
   return best_id, best
 end
 
+local function can_file_fallback(app)
+  return not (M.CHATS[app] and M.CHATS[app].no_file_fallback)
+end
+
+local function try_carry(pane, carried, claimed)
+  local prev = pane.block_id and carried[pane.block_id]
+  if not (prev and prev.app == pane.app and prev.cwd == pane.cwd and prev.id) then
+    return false
+  end
+  if prev.session_file and not file_exists(prev.session_file) then
+    return false
+  end
+  if claimed[pane.app .. ":" .. prev.id] then
+    return false
+  end
+  pane.id, pane.session_file = prev.id, prev.session_file
+  if #list(pane.argv) <= 1 and type(prev.argv) == "table" and #prev.argv > 1 then
+    pane.argv = prev.argv
+  end
+  claimed[pane.app .. ":" .. pane.id] = true
+  return true
+end
+
+local function resolve_group(group, info, carried, claimed, resolver)
+  if #group == 1 then
+    local pane = group[1]
+    if can_file_fallback(pane.app) then
+      local id, file = resolver(pane, info, claimed)
+      if id and not claimed[pane.app .. ":" .. id] then
+        pane.id, pane.session_file = id, file
+        claimed[pane.app .. ":" .. id] = true
+      end
+    end
+    if not pane.id then try_carry(pane, carried, claimed) end
+  else
+    local unresolved = {}
+    for _, pane in ipairs(group) do
+      if not try_carry(pane, carried, claimed) then
+        unresolved[#unresolved + 1] = pane
+      end
+    end
+    if #unresolved == 1 and can_file_fallback(unresolved[1].app) then
+      local pane = unresolved[1]
+      local id, file = resolver(pane, info, claimed)
+      if id and not claimed[pane.app .. ":" .. id] then
+        pane.id, pane.session_file = id, file
+        claimed[pane.app .. ":" .. id] = true
+      end
+    end
+  end
+  for _, pane in ipairs(group) do
+    if not pane.id then
+      if can_file_fallback(pane.app) then
+        pane.pending_app = pane.app
+        pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
+      end
+      pane.kind, pane.app, pane.session_file = "program", nil, nil
+      pane.note = "conversation unknown"
+    end
+  end
+end
+
 function M.resolve_chats(pending, info, carried, claimed, resolver)
   info = info or { ps = {}, now = 0 }
   carried = carried or {}
   claimed = claimed or {}
   resolver = resolver or newest_session_file
-
-  -- Pass 1: restore carried identities before grouping so already-resolved
-  -- panes in a folder don't inflate group size and block newly opened panes.
-  local unresolved = {}
-  for _, pane in ipairs(pending) do
-    local prev = pane.block_id and carried[pane.block_id]
-    if prev and prev.app == pane.app and prev.cwd == pane.cwd and prev.id
-      and (not prev.session_file or file_exists(prev.session_file))
-      and not claimed[pane.app .. ":" .. prev.id] then
-      pane.id, pane.session_file = prev.id, prev.session_file
-      if #list(pane.argv) <= 1 and type(prev.argv) == "table" and #prev.argv > 1 then
-        pane.argv = prev.argv
-      end
-      claimed[pane.app .. ":" .. pane.id] = true
-    else
-      unresolved[#unresolved + 1] = pane
-    end
-  end
-
-  -- Pass 2: group only still-unresolved panes by app + cwd.
   local groups = {}
-  for _, pane in ipairs(unresolved) do
+  for _, pane in ipairs(pending) do
     local key = pane.app .. "\0" .. tostring(pane.cwd)
     groups[key] = groups[key] or {}
     table.insert(groups[key], pane)
   end
   for _, group in pairs(groups) do
-    for _, pane in ipairs(group) do
-      if #group == 1 then
-        local id, file = resolver(pane, info, claimed)
-        if id and not claimed[pane.app .. ":" .. id] then
-          pane.id, pane.session_file = id, file
-          claimed[pane.app .. ":" .. id] = true
-        end
-      end
-      if not pane.id then
-        if not (M.CHATS[pane.app] and M.CHATS[pane.app].no_file_fallback) then
-          pane.pending_app = pane.app
-          pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
-        end
-        pane.kind, pane.app, pane.session_file = "program", nil, nil
-        pane.note = "conversation unknown"
-      end
-    end
+    resolve_group(group, info, carried, claimed, resolver)
   end
 end
 
@@ -1873,6 +1895,45 @@ local function prune_block_records(snap)
   end
 end
 
+function M.prune_reopened(snap, state, now)
+  local instance_id = snap and snap.server and snap.server.instance_id
+  if type(state) ~= "table" or state.reopened_instance ~= instance_id or type(state.reopened) ~= "table" then
+    return false
+  end
+  now = now or os.time()
+  local live = {}
+  for _, s in ipairs(list(snap.sessions)) do
+    for _, w in ipairs(list(s.windows)) do
+      for _, p in ipairs(M.panes(w.layout)) do
+        if p.block_id then live[p.block_id] = p end
+      end
+    end
+  end
+  local changed = false
+  for block_id, rec in pairs(state.reopened) do
+    local p = live[block_id]
+    local remove = false
+    if not p or type(rec) ~= "table" then
+      remove = true
+    elseif p.kind == "chat" and p.id then
+      remove = true
+    elseif p.kind == "shell" then
+      if now - (tonumber(rec.at) or 0) > 30 then remove = true end
+    elseif p.kind == "chat" then
+      if p.app ~= rec.app then remove = true end
+    elseif p.kind == "program" then
+      if p.pending_app ~= rec.app then remove = true end
+    else
+      remove = true
+    end
+    if remove then
+      state.reopened[block_id] = nil
+      changed = true
+    end
+  end
+  return changed
+end
+
 local function read_closed_tabs(path)
   local data = read_json(path or CLOSED_TABS_FILE)
   return type(data) == "table" and data or {}
@@ -2132,6 +2193,8 @@ local function save()
   write_json(path, snap)
   add_history(snap)
   prune_block_records(snap)
+  local state = read_state()
+  if M.prune_reopened(snap, state) then write_json(STATE_FILE, state) end
   local all = load_snapshots()
   for i = KEEP_SNAPSHOTS + 1, #all do os.remove(all[i].path) end
   return snap
@@ -2391,6 +2454,7 @@ local function record_reopened(instance_id, writes)
     state.reopened_instance = instance_id
     state.reopened = {}
   end
+  local now = os.time()
   local changed = false
   for _, w in ipairs(writes) do
     if w.kind == "chat" and w.pane and w.pane.id then
@@ -2400,6 +2464,7 @@ local function record_reopened(instance_id, writes)
         session_file = w.pane.session_file,
         cwd = w.pane.cwd,
         argv = M.resume_argv(w.pane),
+        at = now,
       }
       changed = true
     end

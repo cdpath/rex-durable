@@ -152,7 +152,7 @@ check("cursor-agent prefers highest updatedAtMs among active chats",
   { M.cursor_agent_session({ cur_base .. cur_id .. "/store.db", cur_base .. cur_id2 .. "/store.db" }, HOME, cur_newer_reader) },
   { cur_id2, cur_base .. cur_id2 .. "/store.db" })
 
--- Amp session detection (thread logs under cache_dir/amp/logs/threads/)
+-- Amp session detection
 local amp_id1 = "T-01a239f7-266f-74f2-b463-5043dac540bf"
 local amp_id2 = "T-01a239f7-266f-74f2-b463-5043dac540c0"
 local amp_cache = HOME .. "/.cache"
@@ -160,6 +160,8 @@ local amp_log1 = amp_cache .. "/amp/logs/threads/" .. amp_id1 .. ".log"
 local amp_log2 = amp_cache .. "/amp/logs/threads/" .. amp_id2 .. ".log"
 check("amp single open thread log",
   { M.amp_session({ "/usr/lib/dyld", amp_log1 }, amp_cache) }, { amp_id1, amp_log1 })
+check("amp trailing slash on cache_dir",
+  { M.amp_session({ amp_log1 }, amp_cache .. "/") }, { amp_id1, amp_log1 })
 check("amp other cache dir ignored",
   M.amp_session({ "/tmp/other-cache/amp/logs/threads/" .. amp_id1 .. ".log" }, amp_cache), nil)
 check("amp multiple open thread logs picks highest mtime",
@@ -169,7 +171,7 @@ check("amp multiple open thread logs tie-breaks by later order",
   { M.amp_session({ amp_log1, amp_log2 }, amp_cache, function() return { [amp_log1] = 200, [amp_log2] = 200 } end) },
   { amp_id2, amp_log2 })
 
--- Devin session detection (session_locks under data_dir/devin/cli/session_locks/)
+-- Devin session detection
 local devin_id1 = "voracious-salmon"
 local devin_id2 = "01a239f7-266f-74f2-b463-5043dac540bf"
 local devin_data = HOME .. "/.local/share"
@@ -177,19 +179,21 @@ local devin_lock1 = devin_data .. "/devin/cli/session_locks/" .. devin_id1 .. ".
 local devin_lock2 = devin_data .. "/devin/cli/session_locks/" .. devin_id2 .. ".lock"
 check("devin single open lock file (slug)",
   { M.devin_session({ devin_lock1 }, devin_data) }, { devin_id1, devin_lock1 })
+check("devin trailing slash on data_dir",
+  { M.devin_session({ devin_lock1 }, devin_data .. "/") }, { devin_id1, devin_lock1 })
 check("devin other data dir ignored",
   M.devin_session({ "/tmp/other-data/devin/cli/session_locks/" .. devin_id1 .. ".lock" }, devin_data), nil)
 check("devin multiple open lock files picks highest mtime",
   { M.devin_session({ devin_lock1, devin_lock2 }, devin_data, function() return { [devin_lock1] = 100, [devin_lock2] = 300 } end) },
   { devin_id2, devin_lock2 })
 
--- Child PID parsing (for devin -> devin acp subprocess)
+-- Child PID parsing
 check("parse_child_pids filters to requested parents",
   M.parse_child_pids("  101 100\n  102 100\n  201 200\n  301 1\n", { [100] = true }),
   { [100] = { 101, 102 } })
-check("parse_child_pids accepts array of parent pids",
-  M.parse_child_pids("  101 100\n  201 200\n", { 200 }),
-  { [200] = { 201 } })
+check("parse_child_pids returns all parents when filter is nil",
+  M.parse_child_pids("  101 100\n  201 200\n", nil),
+  { [100] = { 101 }, [200] = { 201 } })
 
 -- Many tabs closed at once
 local function snap_with(tabs, chats)
@@ -264,6 +268,8 @@ check("codex_is_subagent: guardian_review with parent_thread_id is true",
   } }), true)
 check("codex_is_subagent: direct payload with source.subagent is true",
   M.codex_is_subagent({ source = { subagent = "review" } }), true)
+check("codex_is_subagent: source.subagent false is false",
+  M.codex_is_subagent({ source = { subagent = false } }), false)
 check("codex_is_subagent: thread_source guardian_review alone is true",
   M.codex_is_subagent({ thread_source = "guardian_review" }), true)
 check("codex_is_subagent: nil or non-table is false",
@@ -281,21 +287,40 @@ check("codex_session falls back to parent_thread_id when only guardian rollout o
   { M.codex_session({ guardian_rollout }, HOME, codex_guardian_reader) },
   { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", nil })
 
--- resolve_chats: carried chats apply before grouping, and claimed IDs are never double-assigned
+-- resolve_chats
+local single_new = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+M.resolve_chats({ single_new }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function() return "ID2", "/f/2.jsonl" end)
+check("resolve_chats: single-pane /new updates to newer unclaimed session instead of locking to carried ID",
+  { single_new.kind, single_new.id, single_new.session_file },
+  { "chat", "ID2", "/f/2.jsonl" })
+
+local single_idle = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
+M.resolve_chats({ single_idle }, { ps = {}, now = 1000 },
+  { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
+  {},
+  function() return nil end)
+check("resolve_chats: single-pane idle falls back to carried ID and argv",
+  { single_idle.kind, single_idle.id, single_idle.argv },
+  { "chat", "ID1", { "codex", "-m", "gpt-5" } })
+
 local r_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
 local r_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
-local r_calls = 0
+local r_calls, r_saw_claimed = 0, false
 M.resolve_chats({ r_p1, r_p2 }, { ps = {}, now = 1000 },
   { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
   {},
   function(pane, _, claimed)
     r_calls = r_calls + 1
+    r_saw_claimed = claimed["codex:ID1"] == true
     if not claimed["codex:ID1"] then return "ID1", "/f/1.jsonl" end
     return "ID2", "/f/2.jsonl"
   end)
-check("resolve_chats: carried pane resolves in Pass 1 and unblocks new pane in same cwd",
-  { r_p1.id, r_p1.argv, r_p2.id, r_p2.session_file, r_calls },
-  { "ID1", { "codex", "-m", "gpt-5" }, "ID2", "/f/2.jsonl", 1 })
+check("resolve_chats: multi-pane carries existing tab and resolves new tab with claimed map",
+  { r_p1.id, r_p1.argv, r_p2.id, r_p2.session_file, r_calls, r_saw_claimed },
+  { "ID1", { "codex", "-m", "gpt-5" }, "ID2", "/f/2.jsonl", 1, true })
 
 local d_p1 = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
 local d_p2 = { kind = "chat", app = "codex", block_id = "b2", cwd = "/proj", argv = { "codex" }, pid = 2 }
@@ -317,6 +342,50 @@ end)
 check("resolve_chats: two truly unresolved panes in same cwd both stay conversation unknown",
   { u_p1.kind, u_p1.note, u_p2.kind, u_p2.note, u_calls },
   { "program", "conversation unknown", "program", "conversation unknown", 0 })
+
+local nfb_amp = { kind = "chat", app = "amp", block_id = "a1", cwd = "/proj", argv = { "amp" }, pid = 3 }
+local nfb_devin = { kind = "chat", app = "devin", block_id = "dv1", cwd = "/proj", argv = { "devin" }, pid = 4 }
+local nfb_calls = 0
+M.resolve_chats({ nfb_amp, nfb_devin }, { ps = {}, now = 1000 }, {}, {}, function()
+  nfb_calls = nfb_calls + 1
+  return "SHOULD_NOT_BE_CALLED", "/f/x"
+end)
+check("resolve_chats: no_file_fallback apps downgrade without pending_app or resolver call",
+  { nfb_amp.kind, nfb_amp.note, nfb_amp.pending_app,
+    nfb_devin.kind, nfb_devin.note, nfb_devin.pending_app, nfb_calls },
+  { "program", "conversation unknown", nil, "program", "conversation unknown", nil, 0 })
+
+-- prune_reopened
+local pr_snap = {
+  server = { instance_id = "inst-1" },
+  sessions = { { windows = {
+    { layout = { pane = { block_id = "b_chat", kind = "chat", app = "codex", id = "ID1" } } },
+    { layout = { pane = { block_id = "b_shell_fresh", kind = "shell", cwd = "/w" } } },
+    { layout = { pane = { block_id = "b_shell_stale", kind = "shell", cwd = "/w" } } },
+    { layout = { pane = { block_id = "b_other", kind = "program", argv = { "vim" } } } },
+  } } },
+}
+local pr_state = {
+  reopened_instance = "inst-1",
+  reopened = {
+    b_chat = { app = "codex", id = "ID1", at = 1000 },
+    b_gone = { app = "codex", id = "ID2", at = 1000 },
+    b_shell_fresh = { app = "codex", id = "ID3", at = 1000 },
+    b_shell_stale = { app = "codex", id = "ID4", at = 950 },
+    b_other = { app = "codex", id = "ID5", at = 1000 },
+  },
+}
+local pr_changed = M.prune_reopened(pr_snap, pr_state, 1020)
+check("prune_reopened: prunes resolved chat, gone block, non-matching program, and expired shell; keeps fresh shell",
+  { pr_changed, pr_state.reopened.b_chat, pr_state.reopened.b_gone, pr_state.reopened.b_shell_stale,
+    pr_state.reopened.b_other, pr_state.reopened.b_shell_fresh and pr_state.reopened.b_shell_fresh.id },
+  { true, nil, nil, nil, nil, "ID3" })
+check("prune_reopened: second pass with no stale entries returns false",
+  M.prune_reopened(pr_snap, pr_state, 1025), false)
+check("prune_reopened: ignores different server instance",
+  M.prune_reopened({ server = { instance_id = "inst-other" }, sessions = {} }, pr_state, 2000), false)
+check("prune_reopened: preserves fresh shell entry after ignored instance check",
+  pr_state.reopened.b_shell_fresh and pr_state.reopened.b_shell_fresh.id, "ID3")
 check("claude slug", M.claude_slug("/Users/me/my.proj"), "-Users-me-my-proj")
 local claude_file = HOME .. "/.claude/projects/-Users-me/cccccccc-4444-4555-8666-dddddddddddd.jsonl"
 check("claude file", (M.claude_session({ claude_file })), "cccccccc-4444-4555-8666-dddddddddddd")
@@ -540,7 +609,7 @@ local other_agent_desc = M.describe({
 check("unrelated agent binary without corroboration is saved as program",
   { other_agent_desc.kind, other_agent_desc.argv }, { "program", { "agent", "--port", "8080" } })
 
--- Amp describe: chat vs non-chat flags and subcommands
+-- Amp describe
 local amp_chat_desc = M.describe({
   foreground = { pid = 90000030, name = "amp", cwd = "/w" },
   ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
@@ -603,7 +672,7 @@ local amp_mcp_desc = M.describe({
 check("describe amp mcp subcommand is non-chat program",
   { amp_mcp_desc.kind, amp_mcp_desc.argv }, { "program", { "amp", "mcp" } })
 
--- Devin describe: lock held by child `devin acp`, plus non-chat flags/subcommands
+-- Devin describe
 local devin_chat_desc = M.describe({
   foreground = { pid = 90000040, name = "devin", cwd = "/w" },
   ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
@@ -652,6 +721,28 @@ local devin_doctor_desc = M.describe({
 })
 check("describe devin doctor subcommand is non-chat program",
   { devin_doctor_desc.kind, devin_doctor_desc.argv }, { "program", { "devin", "doctor" } })
+
+local devin_resume_sandbox = M.describe({
+  foreground = { pid = 90000044, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000044] = { age = 10, args = "devin --resume sandbox" } },
+  files = {}, now = os.time(),
+})
+check("describe devin --resume sandbox stays chat and extracts id",
+  { devin_resume_sandbox.kind, devin_resume_sandbox.app, devin_resume_sandbox.id },
+  { "chat", "devin", "sandbox" })
+
+local devin_r_cloud = M.describe({
+  foreground = { pid = 90000045, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000045] = { age = 10, args = "devin -r cloud" } },
+  files = {}, now = os.time(),
+})
+check("describe devin -r cloud stays chat and extracts id",
+  { devin_r_cloud.kind, devin_r_cloud.app, devin_r_cloud.id },
+  { "chat", "devin", "cloud" })
 
 rex.exec({ "rm", "-rf", tmp_state })
 
@@ -995,6 +1086,16 @@ rc = M.refresh_closed({ { kind = "session", session = { windows = { { layout = {
   live_snap({}), late)
 check("refresh_closed: also upgrades panes inside a closed session",
   rc[1].session.windows[1].layout.pane.id, "CODEX1")
+
+rc = M.refresh_closed({ closed_win(unknown_pane("b1", "/w")) },
+  live_snap({ { kind = "chat", app = "codex", id = "CODEX1", cwd = "/w" } }),
+  function(_, claimed)
+    if not claimed["codex:CODEX1"] then return "CODEX1", "/f/rollout-CODEX1.jsonl" end
+    return "CODEX2", "/f/rollout-CODEX2.jsonl"
+  end)
+check("refresh_closed: passes claimed map to resolver so claimed rollout is skipped for unclaimed one",
+  { rc[1].window.layout.pane.kind, rc[1].window.layout.pane.id, rc[1].window.layout.pane.session_file },
+  { "chat", "CODEX2", "/f/rollout-CODEX2.jsonl" })
 
 check("is_background_holder: codex app-server daemon holds rollouts for exited chats",
   { M.is_background_holder("/Users/me/.codex/packages/app-server-daemon/releases/0.171.0/bin/codex app-server --listen unix:// --managed-daemon"),

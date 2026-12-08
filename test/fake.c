@@ -136,33 +136,36 @@ static void md5_hex(const char *input, char out[33]) {
   out[32] = 0;
 }
 
+static int run_devin_acp_lock_holder(int argc, char **argv) {
+  const char *lock_path = NULL;
+  int watch_fd = -1, ready_fd = -1;
+  for (int i = 2; i < argc; i++) {
+    if (!strcmp(argv[i], "--hold-lock") && i + 1 < argc) lock_path = argv[++i];
+    else if (!strcmp(argv[i], "--watch-fd") && i + 1 < argc) watch_fd = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "--ready-fd") && i + 1 < argc) ready_fd = atoi(argv[++i]);
+  }
+  if (!lock_path) return 1;
+  int fd = open(lock_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+  if (fd < 0) return 1;
+  if (ready_fd >= 0) {
+    char ok = '1';
+    if (write(ready_fd, &ok, 1) < 0) {}
+    close(ready_fd);
+  }
+  if (watch_fd >= 0) {
+    char buf[16];
+    while (read(watch_fd, buf, sizeof buf) > 0) {}
+    close(watch_fd);
+    close(fd);
+    return 0;
+  }
+  for (;;) pause();
+}
+
 int main(int argc, char **argv) {
   const char *app = APP;
-  /* Child `devin acp` mode: hold lock open and exit when parent closes watch pipe. */
   if (!strcmp(app, "devin") && argc >= 2 && !strcmp(argv[1], "acp")) {
-    const char *lock_path = NULL;
-    int watch_fd = -1, ready_fd = -1;
-    for (int i = 2; i < argc; i++) {
-      if (!strcmp(argv[i], "--hold-lock") && i + 1 < argc) lock_path = argv[++i];
-      else if (!strcmp(argv[i], "--watch-fd") && i + 1 < argc) watch_fd = atoi(argv[++i]);
-      else if (!strcmp(argv[i], "--ready-fd") && i + 1 < argc) ready_fd = atoi(argv[++i]);
-    }
-    if (!lock_path) return 1;
-    int fd = open(lock_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) return 1;
-    if (ready_fd >= 0) {
-      char ok = '1';
-      if (write(ready_fd, &ok, 1) < 0) {}
-      close(ready_fd);
-    }
-    if (watch_fd >= 0) {
-      char buf[16];
-      while (read(watch_fd, buf, sizeof buf) > 0) {}
-      close(watch_fd);
-      close(fd);
-      return 0;
-    }
-    for (;;) pause();
+    return run_devin_acp_lock_holder(argc, argv);
   }
 
   char id[128] = "", child[128] = "";
