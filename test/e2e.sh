@@ -28,7 +28,8 @@ failed=0
 
 clean_env() {
   env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u REX_CONFIG \
-      -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR "$@"
+      -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR \
+      -u XDG_CACHE_HOME -u XDG_DATA_HOME "$@"
 }
 R() { clean_env "$REX" --autostart=false -S "$SOCK" "$@"; }
 D() { HOME="$H" R do "$here/durable.lua" "state_dir=$T/durable" notify=false "$@"; }
@@ -40,6 +41,7 @@ daemon_pid=""
 start_server() {
   env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u REX_CONFIG \
       -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR \
+      -u XDG_CACHE_HOME -u XDG_DATA_HOME \
       HOME="$H" REX_DURABLE_STATE_DIR="$T/durable" \
     "$REX" server run --listen "$SOCK" --state-dir "$T/state" --config "$T/config/init.lua" "$@" \
     >>"$T/server.log" 2>&1 &
@@ -97,7 +99,7 @@ has_line() { printf '%s\n' "$listing" | grep -E -q -- "$1"; }
 lacks_line() { ! has_line "$1"; }
 block() { printf '%s\n' "$1" | awk -v s="$2" -v tab="$3" '$1 == s && $2 == tab { print $NF }'; }
 
-for app in fx claude codex pi agy droid cursor-agent; do
+for app in fx claude codex pi agy droid cursor-agent amp devin; do
   cc -O0 -o "$T/bin/$app" -DAPP="\"$app\"" -DFAKE_HOME="\"$H\"" "$here/test/fake.c"
 done
 cp "$T/bin/cursor-agent" "$T/share/cursor-agent/versions/2026.05/node"
@@ -146,7 +148,9 @@ expect "agy chat from its open brain directory" has_line "^work 6\.2 chat agy $A
 expect "droid interactive resume resolved from ~/.factory/sessions" has_line '^work 7\.1 chat droid 00000000-0000-4000-8000-'
 expect "cursor-agent chat from its open store.db" has_line '^work 8\.1 chat cursor-agent 00000000-0000-4000-8000-'
 expect "agent wrapper detected as cursor-agent chat" has_line '^work 8\.2 chat cursor-agent 00000000-0000-4000-8000-'
-expect "unrelated agent binary saved as program" has_line "^work 9\.1 program - .*agent --port 8080 "
+expect "amp chat from its open thread log" has_line '^work 9\.1 chat amp T-00000000-0000-4000-8000-'
+expect "devin chat from its child acp process lock file" has_line '^work 9\.2 chat devin fake-devin-'
+expect "unrelated agent binary saved as program" has_line "^work 10\.1 program - .*agent --port 8080 "
 expect "snapshot strips --api-key secret from cursor-agent argv" sh -c "! grep -q 'secret123' '$T/durable/snapshots'/*.json"
 expect "a second session" has_line '^side 1\.1 chat fx FXB '
 WORK_SID=$(R ls --json | tr ',' '\n' | awk -F'"' '/session_id/{print $4; exit}')
@@ -158,6 +162,8 @@ PI_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "6.1" { print $5 }
 DROID_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "7.1" { print $5 }')
 CURSOR_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "8.1" { print $5 }')
 AGENT_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "8.2" { print $5 }')
+AMP_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "9.1" { print $5 }')
+DEVIN_ID=$(printf '%s\n' "$listing" | awk '$1 == "work" && $2 == "9.2" { print $5 }')
 
 echo "2. Restart: Rex brings back the tabs, rex-durable the programs"
 stop_server
@@ -194,6 +200,12 @@ expect "cursor-agent chat saved in its split pane" has_line "^work 8\.1 chat cur
 expect "agent wrapper reopened via agent alias with kept --yolo flag" \
   test "$(running "$T/bin/agent --use-system-ca $T/share/cursor-agent/versions/2026.05/index.js --yolo --resume $AGENT_ID")" = 1
 expect "agent wrapper chat saved in its split pane" has_line "^work 8\.2 chat cursor-agent $AGENT_ID "
+expect "amp chat reopened on its thread with kept flags" \
+  test "$(running "$T/bin/amp --model opus --fast threads continue $AMP_ID")" = 1
+expect "amp chat saved in its split pane" has_line "^work 9\.1 chat amp $AMP_ID "
+expect "devin chat reopened with --resume and kept flags" \
+  test "$(running "$T/bin/devin --model claude-opus-4 --sandbox --resume $DEVIN_ID")" = 1
+expect "devin chat saved in its split pane" has_line "^work 9\.2 chat devin $DEVIN_ID "
 expect "unrelated agent binary typed, not run" test "$(running "$T/other/agent --port 8080")" = 0
 expect "a busy tab was waited for" grep -q 'trying again' "$T/startup.log"
 expect "second session's chat reopened once its tab was free" has_line '^side 1\.1 chat fx FXB '
@@ -212,6 +224,8 @@ expect "no second claude" test "$(running "$T/bin/claude --resume $CLAUDE_ID")" 
 expect "no second pi" test "$(running "$T/bin/pi --model zhipu/glm-5.3 --thinking max --session $PI_ID")" = 1
 expect "no second agy" test "$(running "$T/bin/agy --effort high --conversation $AGY_ID")" = 1
 expect "no second cursor-agent" test "$(running "$T/bin/cursor-agent --model opus --resume $CURSOR_ID")" = 1
+expect "no second amp" test "$(running "$T/bin/amp --model opus --fast threads continue $AMP_ID")" = 1
+expect "no second devin" test "$(running "$T/bin/devin --model claude-opus-4 --sandbox --resume $DEVIN_ID")" = 1
 expect "nothing typed the second time" sh -c "! grep -q ' type ' '$T/startup2.log'"
 
 echo "4. Empty server: rex-durable rebuilds sessions with rex.layout.*, labels, focus & zoom"
@@ -229,6 +243,8 @@ expect "pi split rebuilt" has_line "^work 6\.1 chat pi $PI_ID "
 expect "agy split rebuilt" has_line "^work 6\.2 chat agy $AGY_ID "
 expect "cursor-agent split rebuilt" has_line "^work 8\.1 chat cursor-agent $CURSOR_ID "
 expect "agent wrapper split rebuilt" has_line "^work 8\.2 chat cursor-agent $AGENT_ID "
+expect "amp split rebuilt" has_line "^work 9\.1 chat amp $AMP_ID "
+expect "devin split rebuilt" has_line "^work 9\.2 chat devin $DEVIN_ID "
 NEW_AGY_BLK=$(block "$listing" work 6.2)
 expect "custom block label preserved on rebuild" \
   test "$(R do -s work -e "return rex.session.describe_block{ block_id = '$NEW_AGY_BLK' }.block.label")" = '"agy-agent"'
@@ -245,7 +261,8 @@ touch "$T/supervise"
 (
   while [ -e "$T/supervise" ]; do
     env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u REX_CONFIG \
-        -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR HOME="$H" \
+        -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR \
+        -u XDG_CACHE_HOME -u XDG_DATA_HOME HOME="$H" \
       "$REX" --autostart=false -S "$SOCK" do "$here/durable.lua" --all mode=watch \
       "state_dir=$T/durable" notify=false >>"$T/watch.log" 2>&1 &
     echo $! >"$T/watch.pid"
@@ -285,6 +302,8 @@ expect "pi chat back" has_line "^work 6\.1 chat pi $PI_ID "
 expect "agy chat back" has_line "^work 6\.2 chat agy $AGY_ID "
 expect "cursor-agent chat back" has_line "^work 8\.1 chat cursor-agent $CURSOR_ID "
 expect "agent wrapper chat back" has_line "^work 8\.2 chat cursor-agent $AGENT_ID "
+expect "amp chat back" has_line "^work 9\.1 chat amp $AMP_ID "
+expect "devin chat back" has_line "^work 9\.2 chat devin $DEVIN_ID "
 expect "side session's chat back" has_line '^side 1\.1 chat fx FXB '
 expect "one copy of each chat" test "$(running "$T/bin/fx --resume FXA")" = 1
 rm -f "$T/supervise"
@@ -344,6 +363,8 @@ expect "repair brings back the pi split" has_line "^work 6\.1 chat pi $PI_ID "
 expect "repair brings back the agy split" has_line "^work 6\.2 chat agy $AGY_ID "
 expect "repair brings back the cursor-agent split" has_line "^work 8\.1 chat cursor-agent $CURSOR_ID "
 expect "repair brings back the agent wrapper split" has_line "^work 8\.2 chat cursor-agent $AGENT_ID "
+expect "repair brings back the amp split" has_line "^work 9\.1 chat amp $AMP_ID "
+expect "repair brings back the devin split" has_line "^work 9\.2 chat devin $DEVIN_ID "
 expect "repair brings back every pane" test "$(printf '%s\n' "$listing" | grep -c '^work ')" = "$before_panes"
 expect "repair opens each chat once" test "$(running "$T/bin/fx --resume FXA")" = 1
 expect "the fx subagent's chat was not touched" test "$(running "$T/bin/fx --resume FXP --child SUBC1")" = 1
@@ -426,7 +447,8 @@ expect "droid back at tab 7 after parallel undo" has_line "^work 7\.1 chat droid
 # Undo #1 must restore tab 2 (most recently closed), and Undo #2 must restore tab 7 (earlier closed).
 rm -f "$T/durable/closed_tabs.json"
 env -u REX_SESSION -u REX_BLOCK -u REX_SERVER -u REX_CLIENT -u REX_CONFIG \
-    -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR HOME="$H" \
+    -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR -u REX_DURABLE_STATE_DIR \
+    -u XDG_CACHE_HOME -u XDG_DATA_HOME HOME="$H" \
   "$REX" --autostart=false -S "$SOCK" do "$here/durable.lua" --all mode=watch \
   "state_dir=$T/durable" notify=false >>"$T/watch-undo.log" 2>&1 &
 watch_pid=$!

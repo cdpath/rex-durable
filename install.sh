@@ -244,7 +244,7 @@ if [ "$install_skill" = 1 ] && [ -f "$here/skills/rex-durable/SKILL.md" ]; then
 fi
 
 service_path="$HOME/.local/bin:$HOME/.bun/bin:$HOME/.factory/bin:$HOME/.gemini/antigravity-cli/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-for tool in fx claude codex pi agy droid cursor-agent agent node bun; do
+for tool in fx claude codex pi agy droid cursor-agent agent amp devin node bun; do
   where=$(command -v "$tool" 2>/dev/null || true)
   case "$where" in
     /*)

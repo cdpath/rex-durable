@@ -152,6 +152,45 @@ check("cursor-agent prefers highest updatedAtMs among active chats",
   { M.cursor_agent_session({ cur_base .. cur_id .. "/store.db", cur_base .. cur_id2 .. "/store.db" }, HOME, cur_newer_reader) },
   { cur_id2, cur_base .. cur_id2 .. "/store.db" })
 
+-- Amp session detection (thread logs under cache_dir/amp/logs/threads/)
+local amp_id1 = "T-01a239f7-266f-74f2-b463-5043dac540bf"
+local amp_id2 = "T-01a239f7-266f-74f2-b463-5043dac540c0"
+local amp_cache = HOME .. "/.cache"
+local amp_log1 = amp_cache .. "/amp/logs/threads/" .. amp_id1 .. ".log"
+local amp_log2 = amp_cache .. "/amp/logs/threads/" .. amp_id2 .. ".log"
+check("amp single open thread log",
+  { M.amp_session({ "/usr/lib/dyld", amp_log1 }, amp_cache) }, { amp_id1, amp_log1 })
+check("amp other cache dir ignored",
+  M.amp_session({ "/tmp/other-cache/amp/logs/threads/" .. amp_id1 .. ".log" }, amp_cache), nil)
+check("amp multiple open thread logs picks highest mtime",
+  { M.amp_session({ amp_log1, amp_log2 }, amp_cache, function() return { [amp_log1] = 200, [amp_log2] = 100 } end) },
+  { amp_id1, amp_log1 })
+check("amp multiple open thread logs tie-breaks by later order",
+  { M.amp_session({ amp_log1, amp_log2 }, amp_cache, function() return { [amp_log1] = 200, [amp_log2] = 200 } end) },
+  { amp_id2, amp_log2 })
+
+-- Devin session detection (session_locks under data_dir/devin/cli/session_locks/)
+local devin_id1 = "voracious-salmon"
+local devin_id2 = "01a239f7-266f-74f2-b463-5043dac540bf"
+local devin_data = HOME .. "/.local/share"
+local devin_lock1 = devin_data .. "/devin/cli/session_locks/" .. devin_id1 .. ".lock"
+local devin_lock2 = devin_data .. "/devin/cli/session_locks/" .. devin_id2 .. ".lock"
+check("devin single open lock file (slug)",
+  { M.devin_session({ devin_lock1 }, devin_data) }, { devin_id1, devin_lock1 })
+check("devin other data dir ignored",
+  M.devin_session({ "/tmp/other-data/devin/cli/session_locks/" .. devin_id1 .. ".lock" }, devin_data), nil)
+check("devin multiple open lock files picks highest mtime",
+  { M.devin_session({ devin_lock1, devin_lock2 }, devin_data, function() return { [devin_lock1] = 100, [devin_lock2] = 300 } end) },
+  { devin_id2, devin_lock2 })
+
+-- Child PID parsing (for devin -> devin acp subprocess)
+check("parse_child_pids filters to requested parents",
+  M.parse_child_pids("  101 100\n  102 100\n  201 200\n  301 1\n", { [100] = true }),
+  { [100] = { 101, 102 } })
+check("parse_child_pids accepts array of parent pids",
+  M.parse_child_pids("  101 100\n  201 200\n", { 200 }),
+  { [200] = { 201 } })
+
 -- Many tabs closed at once
 local function snap_with(tabs, chats)
   local windows = {}
@@ -307,6 +346,24 @@ check("cursor-agent -w does not swallow resume UUID",
   M.argv_session("cursor-agent", { "agent", "resume", "-w", cur_id }), cur_id)
 check("cursor-agent --workspace UUID is not mistaken for resume",
   M.argv_session("cursor-agent", { "agent", "--workspace", cur_id }), nil)
+check("amp threads continue with thread id",
+  M.argv_session("amp", { "amp", "threads", "continue", amp_id1 }), amp_id1)
+check("amp threads c with options and ampcode URL",
+  M.argv_session("amp", { "amp", "--model", "opus", "threads", "c", "https://ampcode.com/threads/" .. amp_id1 }), amp_id1)
+check("amp threads continue without id returns nil",
+  M.argv_session("amp", { "amp", "threads", "continue" }), nil)
+check("amp threads list returns nil",
+  M.argv_session("amp", { "amp", "threads", "list" }), nil)
+check("devin --resume slug",
+  M.argv_session("devin", { "devin", "--resume", devin_id1 }), devin_id1)
+check("devin -r slug",
+  M.argv_session("devin", { "devin", "-r", devin_id1 }), devin_id1)
+check("devin --resume=uuid",
+  M.argv_session("devin", { "devin", "--model", "opus", "--resume=" .. devin_id2 }), devin_id2)
+check("devin -r=slug",
+  M.argv_session("devin", { "devin", "-r=" .. devin_id1 }), devin_id1)
+check("devin --resume followed by flag returns nil",
+  M.argv_session("devin", { "devin", "--resume", "--sandbox" }), nil)
 check("claude via node", M.is_app("claude", "node", { "node", "/usr/local/bin/claude" }), true)
 check("pi via node", M.is_app("pi", "node", { "node", "/Users/me/.bun/bin/pi" }), true)
 check("pi via bun package", M.is_app("pi", "bun", { "bun", "/opt/pi-coding-agent/dist/cli.js" }), true)
@@ -388,6 +445,14 @@ check("cursor-agent --worktree=val and bare --worktree before resume",
   cmd({ app = "cursor-agent", id = cur_id,
         argv = { "agent", "--worktree=feat-y", "--worktree", "resume", cur_id } }),
   "agent --worktree=feat-y --worktree --resume " .. cur_id)
+check("amp resume keeps model, mode, fast and drops old thread args",
+  cmd({ app = "amp", id = amp_id2,
+        argv = { "amp", "--model", "opus", "-m", "smart", "--fast", "threads", "c", amp_id1 } }),
+  "amp --model opus -m smart --fast threads continue " .. amp_id2)
+check("devin resume keeps model, permission-mode, sandbox and drops old -r",
+  cmd({ app = "devin", id = devin_id1,
+        argv = { "devin", "--model", "claude-opus-4", "--permission-mode", "auto", "--sandbox", "-r", "old-slug" } }),
+  "devin --model claude-opus-4 --permission-mode auto --sandbox --resume " .. devin_id1)
 check("quote spaces", M.join({ "cd", "/a b/it's" }), "cd '/a b/it'\\''s'")
 
 -- Block record from Pi extension (verified by PID, recovers flags hidden by process.title)
@@ -475,6 +540,119 @@ local other_agent_desc = M.describe({
 check("unrelated agent binary without corroboration is saved as program",
   { other_agent_desc.kind, other_agent_desc.argv }, { "program", { "agent", "--port", "8080" } })
 
+-- Amp describe: chat vs non-chat flags and subcommands
+local amp_chat_desc = M.describe({
+  foreground = { pid = 90000030, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000030] = { age = 10, args = "amp --model opus --fast" } },
+  files = { [90000030] = { amp_log1 } }, now = os.time(),
+})
+check("describe amp interactive chat from thread log",
+  { amp_chat_desc.kind, amp_chat_desc.app, amp_chat_desc.id, cmd(amp_chat_desc) },
+  { "chat", "amp", amp_id1, "amp --model opus --fast threads continue " .. amp_id1 })
+
+local amp_threads_cont_desc = M.describe({
+  foreground = { pid = 90000031, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000031] = { age = 10, args = "amp threads continue " .. amp_id1 } },
+  files = {}, now = os.time(),
+})
+check("describe amp threads continue is a chat",
+  { amp_threads_cont_desc.kind, amp_threads_cont_desc.app, amp_threads_cont_desc.id },
+  { "chat", "amp", amp_id1 })
+
+local amp_exec_desc = M.describe({
+  foreground = { pid = 90000032, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000032] = { age = 10, args = "amp -x hello" } },
+  files = {}, now = os.time(),
+})
+check("describe amp -x is non-chat program",
+  { amp_exec_desc.kind, amp_exec_desc.argv }, { "program", { "amp", "-x", "hello" } })
+
+local amp_bare_threads = M.describe({
+  foreground = { pid = 90000033, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000033] = { age = 10, args = "amp threads" } },
+  files = {}, now = os.time(),
+})
+check("describe bare amp threads is non-chat program",
+  { amp_bare_threads.kind, amp_bare_threads.argv }, { "program", { "amp", "threads" } })
+
+local amp_threads_list = M.describe({
+  foreground = { pid = 90000034, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000034] = { age = 10, args = "amp threads list" } },
+  files = {}, now = os.time(),
+})
+check("describe amp threads list is non-chat program",
+  { amp_threads_list.kind, amp_threads_list.argv }, { "program", { "amp", "threads", "list" } })
+
+local amp_mcp_desc = M.describe({
+  foreground = { pid = 90000035, name = "amp", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000035] = { age = 10, args = "amp mcp" } },
+  files = {}, now = os.time(),
+})
+check("describe amp mcp subcommand is non-chat program",
+  { amp_mcp_desc.kind, amp_mcp_desc.argv }, { "program", { "amp", "mcp" } })
+
+-- Devin describe: lock held by child `devin acp`, plus non-chat flags/subcommands
+local devin_chat_desc = M.describe({
+  foreground = { pid = 90000040, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000040] = { age = 10, args = "devin --model claude-opus-4 --sandbox" } },
+  files = { [90000041] = { devin_lock1 } },
+  children = { [90000040] = { 90000041 } },
+  now = os.time(),
+})
+check("describe devin chat reads session lock from child pid",
+  { devin_chat_desc.kind, devin_chat_desc.app, devin_chat_desc.id, cmd(devin_chat_desc) },
+  { "chat", "devin", devin_id1, "devin --model claude-opus-4 --sandbox --resume " .. devin_id1 })
+
+local devin_fg_acp_desc = M.describe({
+  foreground = { pid = 90000041, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000040, name = "devin", cwd = "/w" }, { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = {
+    [90000040] = { age = 10, args = "devin --sandbox" },
+    [90000041] = { age = 9, args = "devin acp --process-model=in-process" },
+  },
+  files = { [90000041] = { devin_lock1 } },
+  children = { [90000040] = { 90000041 } },
+  now = os.time(),
+})
+check("describe devin still resolves parent chat when child devin acp is in foreground",
+  { devin_fg_acp_desc.kind, devin_fg_acp_desc.app, devin_fg_acp_desc.id },
+  { "chat", "devin", devin_id1 })
+
+local devin_print_desc = M.describe({
+  foreground = { pid = 90000042, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000042] = { age = 10, args = "devin -p hello" } },
+  files = {}, now = os.time(),
+})
+check("describe devin -p is non-chat program",
+  { devin_print_desc.kind, devin_print_desc.argv }, { "program", { "devin", "-p", "hello" } })
+
+local devin_doctor_desc = M.describe({
+  foreground = { pid = 90000043, name = "devin", cwd = "/w" },
+  ancestors = { { pid = 90000002, name = "zsh", cwd = "/w" } },
+}, {
+  ps = { [90000043] = { age = 10, args = "devin doctor" } },
+  files = {}, now = os.time(),
+})
+check("describe devin doctor subcommand is non-chat program",
+  { devin_doctor_desc.kind, devin_doctor_desc.argv }, { "program", { "devin", "doctor" } })
+
 rex.exec({ "rm", "-rf", tmp_state })
 
 local sum_snap = { sessions = { { label = "work", windows = {
@@ -482,9 +660,12 @@ local sum_snap = { sessions = { { label = "work", windows = {
     before = { pane = { kind = "chat", app = "pi", id = pi_id } },
     after = { pane = { kind = "chat", app = "agy", id = agy_main } } } } },
   { layout = { pane = { kind = "chat", app = "cursor-agent", id = cur_id } } },
+  { layout = { split = { direction = "horizontal", ratio = 0.5,
+    before = { pane = { kind = "chat", app = "amp", id = amp_id1 } },
+    after = { pane = { kind = "chat", app = "devin", id = devin_id1 } } } } },
 } } } }
-check("summary lists pi, agy, and cursor-agent", (M.summary(sum_snap)),
-  "1 sessions, 2 tabs, 3 chats (1 pi, 1 agy, 1 cursor-agent), 0 other programs")
+check("summary lists pi, agy, cursor-agent, amp, and devin", (M.summary(sum_snap)),
+  "1 sessions, 3 tabs, 5 chats (1 pi, 1 agy, 1 cursor-agent, 1 amp, 1 devin), 0 other programs")
 
 -- What a tab runs (process IDs above any real pid_max, so /proc never answers)
 local proc = {
@@ -535,6 +716,9 @@ local saved = { sessions = {
     { layout = leaf({ block_id = "b3", kind = "chat", app = "fx", id = "B", store = "v2", argv = { "fx" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b4", kind = "chat", app = "fx", id = "C", store = "v2", argv = { "fx" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b5", kind = "chat", app = "agy", id = agy_main, argv = { "agy" }, cwd = "/other" }) },
+    { layout = { split = { direction = "horizontal", ratio = 0.5,
+      before = leaf({ block_id = "b6", kind = "chat", app = "amp", id = amp_id1, argv = { "amp", "--fast" }, cwd = "/w" }),
+      after = leaf({ block_id = "b7", kind = "chat", app = "devin", id = devin_id1, argv = { "devin", "--sandbox" }, cwd = "/w" }) } } },
   } },
   { session_id = "gone", label = "renamed-elsewhere", windows = {
     { layout = leaf({ block_id = "x1", kind = "chat", app = "pi", id = pi_id, argv = { "pi" }, cwd = "/w" }) },
@@ -548,6 +732,9 @@ local live = { sessions = {
     { layout = leaf({ block_id = "b3", kind = "program", argv = { "vim" }, cwd = "/w" }) },
     { layout = leaf({ block_id = "b4", kind = "shell", cwd = "/w" }) },
     { layout = leaf({ block_id = "b5", kind = "shell", cwd = "/w" }) },
+    { layout = { split = { direction = "horizontal", ratio = 0.5,
+      before = leaf({ block_id = "b6", kind = "shell", cwd = "/w" }),
+      after = leaf({ block_id = "b7", kind = "shell", cwd = "/w" }) } } },
   } },
   { session_id = "new-id", label = "renamed-elsewhere", windows = {
     { layout = leaf({ block_id = "y1", kind = "shell", cwd = "/w" }) },
@@ -571,6 +758,8 @@ check("reopen plan", writes, {
   "b1=fx --resume A\n",
   "b2=sleep 4242",
   "b5=cd /other && agy --conversation " .. agy_main .. "\n",
+  "b6=amp --fast threads continue " .. amp_id1 .. "\n",
+  "b7=devin --sandbox --resume " .. devin_id1 .. "\n",
   "y1=pi --session " .. pi_id .. "\n",
 })
 check("reopen notes", notes, {
@@ -578,7 +767,7 @@ check("reopen notes", notes, {
   "work tab 3: fx chat C is already open",
 })
 writes = plan({}, { programs = false })
-check("programs=false only reopens chats", #writes, 4)
+check("programs=false only reopens chats", #writes, 6)
 live.sessions[1].windows[1].layout.split.before.pane = { block_id = "b1", kind = "chat", app = "fx", id = "A" }
 writes = plan({}, { programs = true })
 check("a chat already in its tab is left alone", writes[1], "b2=sleep 4242")

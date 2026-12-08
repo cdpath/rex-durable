@@ -10,6 +10,8 @@ Rex saves your sessions, windows (tabs), and splits when its server stops, and r
 | **Pi coding agent (`pi`)** | Resumes exact conversation: `pi --session <id>` (+ native `OSC 7501` tab status!) |
 | **Factory Droid (`droid`)** | Resumes exact conversation: `droid --resume <id>` |
 | **Cursor Agent (`cursor-agent` / `agent`)** | Resumes exact conversation: `cursor-agent --resume <id>` or `agent --resume <id>` |
+| **Amp (`amp`)** | Resumes exact thread: `amp threads continue <id>` |
+| **Devin CLI (`devin`)** | Resumes exact session: `devin --resume <id>` |
 | **Claude Code (`claude`)** | Resumes exact conversation: `claude --resume <id>` |
 | **Codex (`codex`)** | Resumes exact conversation: `codex resume <id>` |
 | **[fx](https://fx.sh) (`fx`)** | Resumes exact conversation: `fx --resume <id>` |

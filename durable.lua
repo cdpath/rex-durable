@@ -19,6 +19,8 @@ Supported coding agents (auto-resumed on their exact conversation):
   * Pi coding agent (`pi --session <id>`)
   * Factory Droid (`droid --resume <id>`)
   * Cursor Agent (`cursor-agent --resume <id>` / `agent --resume <id>`)
+  * Amp (`amp threads continue <id>`)
+  * Devin CLI (`devin --resume <id>`)
   * Claude Code (`claude --resume <id>`)
   * Codex (`codex resume <id>`)
   * fx (`fx --resume <id>`)
@@ -57,7 +59,7 @@ local SHELLS = {
   nu = true, sh = true, tcsh = true, xonsh = true, zsh = true,
 }
 
-M.APPS = { "fx", "claude", "codex", "pi", "agy", "droid", "cursor-agent" }
+M.APPS = { "fx", "claude", "codex", "pi", "agy", "droid", "cursor-agent", "amp", "devin" }
 
 -- Options each chat program keeps when it reopens. Anything else on the
 -- original command line, such as an internal relaunch flag or old resume ID,
@@ -100,6 +102,7 @@ M.CHATS = {
                  ["-na"] = true, ["--offline"] = true },
   },
   agy = {
+    no_file_fallback = true,
     values = { ["--model"] = true, ["--effort"] = true, ["--mode"] = true, ["--agent"] = true,
                ["--add-dir"] = true, ["--project"] = true, ["--settings"] = true,
                ["--log-file"] = true },
@@ -139,6 +142,54 @@ M.CHATS = {
     },
     secret_values = {
       ["--api-key"] = true, ["-H"] = true, ["--header"] = true,
+    },
+  },
+  amp = {
+    no_file_fallback = true,
+    values = {
+      ["-m"] = true, ["--mode"] = true, ["--model"] = true, ["--effort"] = true,
+      ["--features"] = true, ["--executor"] = true, ["--visibility"] = true,
+      ["--settings-file"] = true, ["--mcp-config"] = true,
+      ["--log-level"] = true, ["--log-file"] = true,
+    },
+    switches = {
+      ["--fast"] = true,
+    },
+    non_chat_flags = {
+      ["-x"] = true, ["--execute"] = true, ["-ox"] = true, ["--orb-execute"] = true,
+      ["--no-tui"] = true, ["-V"] = true, ["-v"] = true, ["--version"] = true,
+      ["-h"] = true, ["--help"] = true,
+      ["--stream-json"] = true, ["--stream-json-thinking"] = true, ["--stream-json-input"] = true,
+    },
+    non_chat_subcommands = {
+      version = true, logout = true, account = true, login = true, orb = true,
+      portal = true, net = true, tools = true, permissions = true, mcp = true,
+      skills = true, review = true, profile = true, update = true, help = true,
+    },
+    chat_subcommands = {
+      threads = { continue = true, c = true, new = true, n = true },
+    },
+  },
+  devin = {
+    no_file_fallback = true,
+    child_open_files = true,
+    values = {
+      ["--model"] = true, ["--permission-mode"] = true, ["--config"] = true,
+      ["--verbosity"] = true, ["--process-model"] = true, ["--respect-workspace-trust"] = true,
+    },
+    switches = {
+      ["--sandbox"] = true, ["--cloud"] = true,
+    },
+    non_chat_flags = {
+      ["-p"] = true, ["--print"] = true, ["-h"] = true, ["--help"] = true,
+      ["-V"] = true, ["--version"] = true, ["--export"] = true,
+    },
+    non_chat_subcommands = {
+      auth = true, mcp = true, models = true, doctor = true, rules = true,
+      skills = true, plugins = true, cloud = true, desktop = true, list = true,
+      ls = true, rm = true, ssh = true, forward = true, update = true,
+      version = true, completion = true, migrate = true, sandbox = true,
+      setup = true, uninstall = true, acp = true, daemon = true, help = true,
     },
   },
 }
@@ -333,6 +384,37 @@ end
 local function processes(pids)
   if #pids == 0 then return {} end
   return M.parse_ps(stdout_of({ "ps", "-o", "pid=,etime=,args=", "-p", table.concat(pids, ",") }))
+end
+
+function M.parse_child_pids(text, parents)
+  local want
+  if type(parents) == "table" then
+    want = {}
+    for k, v in pairs(parents) do
+      if type(v) == "number" then
+        want[v] = true
+      elseif v then
+        want[tonumber(k)] = true
+      end
+    end
+  end
+  local out = {}
+  for _, line in ipairs(lines(text)) do
+    local pid, ppid = line:match("^%s*(%d+)%s+(%d+)%s*$")
+    if pid then
+      pid, ppid = tonumber(pid), tonumber(ppid)
+      if not want or want[ppid] then
+        out[ppid] = out[ppid] or {}
+        table.insert(out[ppid], pid)
+      end
+    end
+  end
+  return out
+end
+
+local function child_pids_of(parents)
+  if not next(parents) then return {} end
+  return M.parse_child_pids(stdout_of({ "ps", "-eo", "pid=,ppid=" }), parents)
 end
 
 -- lsof -F output: "p<pid>" starts a process, "n<path>" names one of its files.
@@ -762,6 +844,66 @@ function M.cursor_agent_session(files, home, reader)
   return best.id, base .. best.hash .. "/" .. best.id .. "/store.db"
 end
 
+local function amp_cache_dir(cache_dir)
+  if cache_dir and cache_dir ~= "" then return cache_dir end
+  local env = os.getenv("XDG_CACHE_HOME")
+  return (env and env ~= "") and env or (HOME .. "/.cache")
+end
+
+local function devin_data_dir(data_dir)
+  if data_dir and data_dir ~= "" then return data_dir end
+  local env = os.getenv("XDG_DATA_HOME")
+  return (env and env ~= "") and env or (HOME .. "/.local/share")
+end
+
+local function newest_match(found, mtime_fn)
+  if #found == 0 then return nil end
+  if #found == 1 then return found[1].id, found[1].path end
+  local paths = {}
+  for i, item in ipairs(found) do paths[i] = item.path end
+  local times = (mtime_fn or mtimes)(paths)
+  local best, best_time
+  for _, item in ipairs(found) do
+    local t = times[item.path] or -1
+    if not best or t >= best_time then
+      best, best_time = item, t
+    end
+  end
+  return best.id, best.path
+end
+
+function M.amp_session(files, cache_dir, mtime_fn)
+  local base = amp_cache_dir(cache_dir) .. "/amp/logs/threads/"
+  local found, seen = {}, {}
+  for _, f in ipairs(list(files)) do
+    local rest = under(f, base)
+    if rest then
+      local id = rest:match("^(T%-" .. UUID .. ")%.log$")
+      if id and not seen[id] then
+        seen[id] = true
+        found[#found + 1] = { id = id, path = f }
+      end
+    end
+  end
+  return newest_match(found, mtime_fn)
+end
+
+function M.devin_session(files, data_dir, mtime_fn)
+  local base = devin_data_dir(data_dir) .. "/devin/cli/session_locks/"
+  local found, seen = {}, {}
+  for _, f in ipairs(list(files)) do
+    local rest = under(f, base)
+    if rest then
+      local id = rest:match("^([%w_%-]+)%.lock$")
+      if id and not seen[id] then
+        seen[id] = true
+        found[#found + 1] = { id = id, path = f }
+      end
+    end
+  end
+  return newest_match(found, mtime_fn)
+end
+
 local function is_app_executable(app, exe)
   if type(exe) ~= "string" or exe == "" then return false end
   local base = basename(exe)
@@ -796,6 +938,19 @@ local function cursor_args_start(argv)
     i = i + 1
   end
   return i
+end
+
+local function args_start(app, argv)
+  if app == "cursor-agent" then return cursor_args_start(argv) end
+  if argv[1] and not is_app_executable(app, argv[1]) then
+    local launcher = basename(argv[1])
+    if launcher:match("^node") or launcher:match("^bun") then
+      for i = 2, math.min(#argv, 4) do
+        if matches_script_path(app, argv[i]) then return i + 1 end
+      end
+    end
+  end
+  return 2
 end
 
 local function optional_value_arg(arg)
@@ -838,15 +993,20 @@ local function sanitize_cursor_argv(argv)
   return out
 end
 
-local function is_non_chat_cursor_argv(argv)
-  local spec = M.CHATS["cursor-agent"]
+local function is_non_chat_argv(app, argv)
+  local spec = M.CHATS[app]
+  if not spec then return false end
   local non_chat_flags = spec.non_chat_flags or {}
   local non_chat_subcommands = spec.non_chat_subcommands or {}
+  local chat_subcommands = spec.chat_subcommands or {}
+  if not next(non_chat_flags) and not next(non_chat_subcommands) and not next(chat_subcommands) then
+    return false
+  end
   local values = spec.values or {}
   local secret_values = spec.secret_values or {}
   local optional_values = spec.optional_values or {}
-  local i = cursor_args_start(argv)
-  local saw_positional = false
+  local i = args_start(app, argv)
+  local first_pos, sub_actions
   while i <= #argv do
     local a = argv[i]
     if a == "--" then break end
@@ -863,13 +1023,18 @@ local function is_non_chat_cursor_argv(argv)
     elseif a:sub(1, 1) == "-" then
       i = i + 1
     else
-      if not saw_positional then
-        saw_positional = true
+      if not first_pos then
+        first_pos = a
         if non_chat_subcommands[a] then return true end
+        sub_actions = chat_subcommands[a]
+      elseif sub_actions then
+        if not sub_actions[a] then return true end
+        sub_actions = nil
       end
       i = i + 1
     end
   end
+  if sub_actions then return true end
   return false
 end
 
@@ -888,8 +1053,67 @@ local function parse_pi_session_arg(arg)
   if arg:sub(-6) == ".jsonl" then return basename(arg):gsub("%.jsonl$", ""), arg end
 end
 
+local function parse_amp_thread_arg(arg)
+  if type(arg) ~= "string" or arg == "" then return nil end
+  return arg:match("^(T%-" .. UUID .. ")$")
+    or arg:match("^https?://ampcode%.com/threads/(T%-" .. UUID .. ")/?$")
+end
+
+local function valid_devin_id(arg)
+  return type(arg) == "string" and arg ~= "" and arg:sub(1, 1) ~= "-"
+    and arg:match("^[%w_%-]+$") ~= nil
+end
+
 function M.argv_session(app, argv)
   argv = list(argv)
+  if app == "amp" then
+    local values = (M.CHATS.amp and M.CHATS.amp.values) or {}
+    local i = args_start(app, argv)
+    local saw_threads, saw_continue = false, false
+    while i <= #argv do
+      local a = argv[i]
+      if a == "--" then break end
+      local name = a:match("^(%-%-?[%w%-]+)=") or a
+      if values[name] then
+        i = i + (a == name and 2 or 1)
+      elseif a:sub(1, 1) == "-" then
+        i = i + 1
+      else
+        if not saw_threads then
+          if a ~= "threads" then return nil end
+          saw_threads = true
+        elseif not saw_continue then
+          if a ~= "continue" and a ~= "c" then return nil end
+          saw_continue = true
+        else
+          return parse_amp_thread_arg(a)
+        end
+        i = i + 1
+      end
+    end
+    return nil
+  end
+  if app == "devin" then
+    local values = (M.CHATS.devin and M.CHATS.devin.values) or {}
+    local i = args_start(app, argv)
+    while i <= #argv do
+      local a = argv[i]
+      if a == "--" then break end
+      local b = argv[i + 1]
+      local name = a:match("^(%-%-?[%w%-]+)=") or a
+      if (a == "--resume" or a == "-r") and valid_devin_id(b) then
+        return b
+      end
+      local eq = a:match("^%-%-resume=(.+)$") or a:match("^%-r=(.+)$")
+      if eq and valid_devin_id(eq) then return eq end
+      if values[name] then
+        i = i + (a == name and 2 or 1)
+      else
+        i = i + 1
+      end
+    end
+    return nil
+  end
   if app == "cursor-agent" then
     local spec = M.CHATS["cursor-agent"]
     local values = spec.values or {}
@@ -997,9 +1221,22 @@ function M.is_app(app, proc_or_name, argv)
   return false
 end
 
+local function process_files(pid, info, include_children)
+  local own = list((info.files or {})[pid])
+  if not include_children then return own end
+  local kids = list((info.children or {})[pid])
+  if #kids == 0 then return own end
+  local merged = {}
+  for _, f in ipairs(own) do merged[#merged + 1] = f end
+  for _, cpid in ipairs(kids) do
+    for _, f in ipairs(list((info.files or {})[cpid])) do merged[#merged + 1] = f end
+  end
+  return merged
+end
+
 local function chat_in(p, info, block_id)
-  local files = info.files[p.pid]
-  local argv = argv_of(p.pid, info.ps[p.pid])
+  local files = (info.files or {})[p.pid]
+  local argv = argv_of(p.pid, (info.ps or {})[p.pid])
   local id, store = M.fx_session(files)
   if id then return { kind = "chat", app = "fx", id = id, store = store, argv = argv } end
   for _, app in ipairs(M.APPS) do
@@ -1016,11 +1253,9 @@ local function chat_in(p, info, block_id)
         end
       end
       if matched then
-        if app == "cursor-agent" then
-          argv = sanitize_cursor_argv(argv)
-          if is_non_chat_cursor_argv(argv) then
-            return { kind = "program", argv = argv }
-          end
+        if app == "cursor-agent" then argv = sanitize_cursor_argv(argv) end
+        if is_non_chat_argv(app, argv) then
+          return { kind = "program", argv = argv }
         end
         rec = rec or M.block_record(block_id, p.pid, app, info.state_dir)
         if rec then
@@ -1036,18 +1271,23 @@ local function chat_in(p, info, block_id)
           argv = rec_argv
         end
         if not found then
+          local app_files = process_files(p.pid, info, M.CHATS[app] and M.CHATS[app].child_open_files)
           if app == "claude" then
-            found, file = M.claude_session(files)
+            found, file = M.claude_session(app_files)
           elseif app == "codex" then
-            found, file = M.codex_session(files)
+            found, file = M.codex_session(app_files)
           elseif app == "pi" then
-            found, file = M.pi_session(files)
+            found, file = M.pi_session(app_files)
           elseif app == "agy" then
-            found, file = M.agy_session(files)
+            found, file = M.agy_session(app_files)
           elseif app == "droid" then
-            found, file = M.droid_session(files)
+            found, file = M.droid_session(app_files)
           elseif app == "cursor-agent" then
-            found, file = M.cursor_agent_session(files)
+            found, file = M.cursor_agent_session(app_files)
+          elseif app == "amp" then
+            found, file = M.amp_session(app_files)
+          elseif app == "devin" then
+            found, file = M.devin_session(app_files)
           end
         end
         if not found then
@@ -1069,15 +1309,24 @@ function M.describe(proc, info, block_id)
   local outer = chain[#chain]
   local inner = {}
   for i = 1, is_shell(outer) and #chain - 1 or #chain do inner[i] = chain[i] end
+  local fallback_program
   for _, p in ipairs(inner) do
-    local chat = chat_in(p, info, block_id)
-    if chat then
-      chat.cwd = p.cwd or outer.cwd or home
-      return chat
+    local res = chat_in(p, info, block_id)
+    if res then
+      if res.kind == "chat" then
+        res.cwd = p.cwd or outer.cwd or home
+        return res
+      elseif p == inner[#inner] then
+        fallback_program = res
+      end
     end
   end
   if #inner == 0 then return { kind = "shell", cwd = outer.cwd or home } end
   local top = inner[#inner]
+  if fallback_program then
+    fallback_program.cwd = top.cwd or outer.cwd or home
+    return fallback_program
+  end
   local top_argv = argv_of(top.pid, info.ps[top.pid])
   if #top_argv == 0 and (top.invoked_path or top.name) then
     top_argv = { top.invoked_path or top.name }
@@ -1217,7 +1466,7 @@ local function candidate_id(app, path)
 end
 
 local function newest_session_file(pane, info, claimed)
-  if pane.app == "agy" then return nil end
+  if M.CHATS[pane.app] and M.CHATS[pane.app].no_file_fallback then return nil end
   claimed = claimed or {}
   local age = (info.ps[pane.pid] or {}).age
     or (pane.started_at and math.max(0, info.now - pane.started_at)) or 0
@@ -1307,7 +1556,7 @@ function M.resolve_chats(pending, info, carried, claimed, resolver)
         end
       end
       if not pane.id then
-        if pane.app ~= "agy" then
+        if not (M.CHATS[pane.app] and M.CHATS[pane.app].no_file_fallback) then
           pane.pending_app = pane.app
           pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
         end
@@ -1392,7 +1641,10 @@ local function collect()
   local status = assert(rex.call("server.status"))
   local local_host_id = status.host_id
   local listing = rex.call("session.list") or {}
-  local raw, pids = {}, {}
+  local raw, pids, pid_seen = {}, {}, {}
+  local function add_pid(pid)
+    if pid and not pid_seen[pid] then pid_seen[pid] = true; pids[#pids + 1] = pid end
+  end
   for _, s in ipairs(list(listing.sessions)) do
     local view, err = session_view(s.session_id)
     local entry = { id = s.session_id, label = s.label, view = view, procs = {}, blocks = {} }
@@ -1406,7 +1658,7 @@ local function collect()
             local proc = rex.block.call(TERMINAL, "process",
               { session_id = s.session_id, block_id = b.block_id }) or {}
             entry.procs[b.block_id] = proc
-            for _, p in ipairs(M.chain_of(proc)) do pids[#pids + 1] = p.pid end
+            for _, p in ipairs(M.chain_of(proc)) do add_pid(p.pid) end
           end
         end
       end
@@ -1414,7 +1666,27 @@ local function collect()
     raw[#raw + 1] = entry
   end
 
-  local info = { ps = processes(pids), files = open_files(pids), now = os.time(),
+  local ps = processes(pids)
+  local child_parents = {}
+  for _, entry in ipairs(raw) do
+    for _, proc in pairs(entry.procs) do
+      for _, p in ipairs(M.chain_of(proc)) do
+        local argv = argv_of(p.pid, ps[p.pid])
+        for app, spec in pairs(M.CHATS) do
+          if spec.child_open_files and M.is_app(app, p, argv) then
+            child_parents[p.pid] = true
+            break
+          end
+        end
+      end
+    end
+  end
+  local children = child_pids_of(child_parents)
+  for _, kid_pids in pairs(children) do
+    for _, cpid in ipairs(kid_pids) do add_pid(cpid) end
+  end
+
+  local info = { ps = ps, files = open_files(pids), children = children, now = os.time(),
                  state_dir = STATE_DIR }
   local sessions, pending = {}, {}
   for _, entry in ipairs(raw) do
@@ -1944,8 +2216,11 @@ function M.resume_argv(pane, accepts)
       argv[#argv + 1] = "--sessions-v2"
     end
     argv[#argv + 1] = "--resume"
-  elseif pane.app == "claude" or pane.app == "droid" or pane.app == "cursor-agent" then
+  elseif pane.app == "claude" or pane.app == "droid" or pane.app == "cursor-agent" or pane.app == "devin" then
     argv[#argv + 1] = "--resume"
+  elseif pane.app == "amp" then
+    argv[#argv + 1] = "threads"
+    argv[#argv + 1] = "continue"
   elseif pane.app == "pi" then
     argv[#argv + 1] = "--session"
     if pane.session_file and not under(pane.session_file, pi_sessions_root() .. "/") then
@@ -1984,6 +2259,10 @@ local function open_chats(saved, live)
               (p.store == "v2" and ("v2/" .. p.id .. "/lock") or (p.id .. "/session.lock"))
           elseif p.app == "agy" then
             path = path or (HOME .. "/.gemini/antigravity-cli/brain/" .. p.id)
+          elseif p.app == "amp" then
+            path = path or (amp_cache_dir() .. "/amp/logs/threads/" .. p.id .. ".log")
+          elseif p.app == "devin" then
+            path = path or (devin_data_dir() .. "/devin/cli/session_locks/" .. p.id .. ".lock")
           elseif p.app == "cursor-agent" then
             if not path and p.cwd then
               local hash = M.md5(normalize_cwd(p.cwd))

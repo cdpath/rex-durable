@@ -12,11 +12,15 @@
  *           with --child <id> it then adds that Task subagent's session next to it
  *   cursor-agent  writes FAKE_HOME/.cursor/chats/<md5(cwd)>/<id>/meta.json and
  *           holds store.db open
+ *   amp     holds FAKE_HOME/.cache/amp/logs/threads/<id>.log open
+ *   devin   spawns child `devin acp --process-model=in-process` holding
+ *           FAKE_HOME/.local/share/devin/cli/session_locks/<id>.lock open
  *
- * Built by test/e2e.sh with -DAPP="fx" (or claude, codex, pi, agy, droid, cursor-agent) and -DFAKE_HOME.
+ * Built by test/e2e.sh with -DAPP="fx" (or claude, codex, pi, agy, droid, cursor-agent, amp, devin) and -DFAKE_HOME.
  */
 #include <ctype.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -134,6 +138,33 @@ static void md5_hex(const char *input, char out[33]) {
 
 int main(int argc, char **argv) {
   const char *app = APP;
+  /* Child `devin acp` mode: hold lock open and exit when parent closes watch pipe. */
+  if (!strcmp(app, "devin") && argc >= 2 && !strcmp(argv[1], "acp")) {
+    const char *lock_path = NULL;
+    int watch_fd = -1, ready_fd = -1;
+    for (int i = 2; i < argc; i++) {
+      if (!strcmp(argv[i], "--hold-lock") && i + 1 < argc) lock_path = argv[++i];
+      else if (!strcmp(argv[i], "--watch-fd") && i + 1 < argc) watch_fd = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--ready-fd") && i + 1 < argc) ready_fd = atoi(argv[++i]);
+    }
+    if (!lock_path) return 1;
+    int fd = open(lock_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return 1;
+    if (ready_fd >= 0) {
+      char ok = '1';
+      if (write(ready_fd, &ok, 1) < 0) {}
+      close(ready_fd);
+    }
+    if (watch_fd >= 0) {
+      char buf[16];
+      while (read(watch_fd, buf, sizeof buf) > 0) {}
+      close(watch_fd);
+      close(fd);
+      return 0;
+    }
+    for (;;) pause();
+  }
+
   char id[128] = "", child[128] = "";
   int no_rollout = 0;
   for (int i = 1; i < argc; i++) {
@@ -149,6 +180,12 @@ int main(int argc, char **argv) {
       printf("usage: %s [-r, --resume [last|<id>]]\n", app);
       return 0;
     }
+    if ((!strcmp(argv[i], "continue") || !strcmp(argv[i], "c")) &&
+        i >= 2 && !strcmp(argv[i - 1], "threads") &&
+        i + 1 < argc && argv[i + 1][0] != '-') {
+      snprintf(id, sizeof id, "%s", argv[++i]);
+      continue;
+    }
     if ((!strcmp(argv[i], "--resume") || !strcmp(argv[i], "-r") || !strcmp(argv[i], "resume") ||
          !strcmp(argv[i], "--session") || !strcmp(argv[i], "--session-id") ||
          !strcmp(argv[i], "--conversation") || !strcmp(argv[i], "--switch")) &&
@@ -158,6 +195,10 @@ int main(int argc, char **argv) {
   if (!id[0]) {
     if (!strcmp(app, "fx"))
       snprintf(id, sizeof id, "new%d", (int)getpid());
+    else if (!strcmp(app, "amp"))
+      snprintf(id, sizeof id, "T-00000000-0000-4000-8000-%012d", (int)getpid());
+    else if (!strcmp(app, "devin"))
+      snprintf(id, sizeof id, "fake-devin-%d", (int)getpid());
     else
       snprintf(id, sizeof id, "00000000-0000-4000-8000-%012d", (int)getpid());
   }
@@ -200,6 +241,38 @@ int main(int argc, char **argv) {
       perror(dir);
       return 1;
     }
+    printf("fake %s on %s\n", app, id);
+    fflush(stdout);
+    for (;;) pause();
+  }
+
+  if (!strcmp(app, "devin")) {
+    snprintf(dir, sizeof dir, "%s/.local/share/devin/cli/session_locks", FAKE_HOME);
+    make_dirs(dir);
+    snprintf(file, sizeof file, "%s/%s.lock", dir, id);
+    int watch_pipe[2], ready_pipe[2];
+    if (pipe(watch_pipe) < 0 || pipe(ready_pipe) < 0) return 1;
+    signal(SIGCHLD, SIG_IGN);
+    pid_t pid = fork();
+    if (pid < 0) return 1;
+    if (pid == 0) {
+      close(watch_pipe[1]);
+      close(ready_pipe[0]);
+      char wfd[32], rfd[32];
+      snprintf(wfd, sizeof wfd, "%d", watch_pipe[0]);
+      snprintf(rfd, sizeof rfd, "%d", ready_pipe[1]);
+      char *cargv[] = {
+        argv[0], "acp", "--process-model=in-process",
+        "--hold-lock", file, "--watch-fd", wfd, "--ready-fd", rfd, NULL
+      };
+      execv(argv[0], cargv);
+      _exit(1);
+    }
+    close(watch_pipe[0]);
+    close(ready_pipe[1]);
+    char ready = 0;
+    if (read(ready_pipe[0], &ready, 1) < 0) {}
+    close(ready_pipe[0]);
     printf("fake %s on %s\n", app, id);
     fflush(stdout);
     for (;;) pause();
@@ -249,6 +322,10 @@ int main(int argc, char **argv) {
              (long long)time(NULL) * 1000LL, cwd);
     write_new(mfile, mline);
     snprintf(file, sizeof file, "%s/store.db", dir);
+    keep_open = 1;
+  } else if (!strcmp(app, "amp")) {
+    snprintf(dir, sizeof dir, "%s/.cache/amp/logs/threads", FAKE_HOME);
+    snprintf(file, sizeof file, "%s/%s.log", dir, id);
     keep_open = 1;
   } else {
     char slug[2048];
