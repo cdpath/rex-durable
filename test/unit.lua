@@ -288,6 +288,49 @@ check("codex_session falls back to parent_thread_id when only guardian rollout o
   { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", nil })
 
 -- resolve_chats
+-- A shared app-server owns the rollouts. Require a Codex-owned
+-- terminal title and a unique match before resuming a chat.
+do
+  local a, b = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", "bbbbbbbb-1111-4222-8333-cccccccccccc"
+  local second = HOME .. "/.codex/sessions/2026/11/13/rollout-date-" .. b .. "_" .. a .. ".jsonl"
+  local function row(id, name) return rex.json.encode({ id = id, thread_name = name }) end
+  local function resolve(opts)
+    opts = opts or {}
+    local panes = {}
+    for i = 1, 2 do
+      panes[i] = { kind = "chat", app = "codex", block_id = "b" .. i, pid = i,
+                   cwd = "/repo/demo", argv = { "codex" } }
+    end
+    local codex = {
+      titles = {
+        b1 = { owner = { name = "codex", pid = opts.pid or 1 }, title = opts.title or "⠹ Alpha | demo" },
+        b2 = { owner = { name = "codex", pid = 2 }, title = "Beta | demo" },
+      },
+      files = { second, guardian_rollout, rollout },
+      index_text = table.concat({ row(a, "Old"), "bad row", row(b, "Beta"),
+        row(a, opts.name or "Alpha"), row("60a0d1a0-1111-4222-8333-bbbbbbbbbbbb", "Beta") }, "\n"),
+      reader = function(path)
+        if path == guardian_rollout then return codex_guardian_reader(path) end
+        return rex.json.encode({ type = "session_meta", payload = {
+          id = path == rollout and a or b, originator = "codex-tui",
+          cwd = path == rollout and opts.cwd or "/repo/demo" } })
+      end,
+    }
+    M.resolve_chats(panes, { ps = {}, now = 1000, codex = codex }, {}, opts.claimed,
+      function() return "wrong-file-by-mtime" end)
+    return { panes[1].id or panes[1].kind, panes[2].id or panes[2].kind }
+  end
+  check("shared Codex: same cwd, spinner, renamed thread and paginated rollout", resolve(), { a, b })
+  check("shared Codex: stale title owner", resolve({ pid = 3 }), { "program", b })
+  check("shared Codex: same basename in another directory", resolve({ cwd = "/other/demo" }), { "program", b })
+  check("shared Codex: no prefix matching", resolve({ title = "Al... | demo" }), { "program", b })
+  check("shared Codex: two IDs named Beta", resolve({ name = "Beta" }), { "program", "program" })
+  check("shared Codex: two panes displaying Beta", resolve({ title = "Beta | demo" }), { "program", "program" })
+  check("shared Codex: another pane claimed Alpha", resolve({ claimed = { ["codex:" .. a] = true } }), { "program", b })
+  check("summary flags chats without IDs", (M.summary({ sessions = { { windows = {
+    { layout = { pane = { kind = "program", pending_app = "codex", note = "conversation unknown" } } },
+  } } } })), "1 sessions, 1 tabs, 0 chats, 1 other programs (1 unresolved codex)")
+end
 local single_new = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
 M.resolve_chats({ single_new }, { ps = {}, now = 1000 },
   { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
