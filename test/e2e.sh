@@ -123,23 +123,32 @@ if (cd / && R do "$here/test/unit.lua" "root=$here") >"$T/unit.log" 2>&1; then o
 if "$here/test/hook.sh" >"$T/hook.log" 2>&1; then ok "SessionStart hook: $(tail -1 "$T/hook.log")"; else cat "$T/hook.log"; bad "SessionStart hook tests"; fi
 if [ "${1:-}" = "--unit" ]; then echo; echo "$passed passed, $failed failed"; [ "$failed" = 0 ]; exit; fi
 
-echo "0a. A wrapped Codex without a title must not take another thread"
+echo "0a. Match wrapped Codex panes to the shared daemon's rollout by title"
 mkdir -p "$T/wrapped" "$H/.codex/app-server-daemon" "$H/.codex/sessions"
 cp "$T/bin/codex" "$T/bin/node"
 R new wrapped -c "$T/wrapped" --shell=none -- "$T/bin/node" "$T/bin/codex" --no-rollout >/dev/null
-unrelated="$H/.codex/sessions/rollout-unrelated-$CODEX_ID.jsonl"
+rollout="$H/.codex/sessions/rollout-shared-$CODEX_ID.jsonl"
 printf '{"type":"session_meta","payload":{"originator":"codex-tui","id":"%s","cwd":"%s"}}\n' \
-  "$CODEX_ID" "$T/wrapped" >"$unrelated"
-bash -c 'exec 3<"$1"; exec -a "codex app-server" sleep 600' _ "$unrelated" &
+  "$CODEX_ID" "$T/wrapped" >"$rollout"
+printf '{"id":"%s","thread_name":"Fix auth"}\n' "$CODEX_ID" >"$H/.codex/session_index.jsonl"
+bash -c 'exec 3<"$1"; exec -a "codex app-server" sleep 600' _ "$rollout" &
 daemon_pid=$!
 printf '{"pid":%s}\n' "$daemon_pid" >"$H/.codex/app-server-daemon/daemon.pid"
 sleep 1
 D mode=save
 listing=$(show)
 expect "wrapped Codex without a title stays staged" has_line '^wrapped 1\.1 program - .*/node .*/codex --no-rollout '
-R kill wrapped >/dev/null
+
+R new titled -c "$T/wrapped" --shell=none --env 'FAKE_CODEX_TITLE=Fix auth | wrapped' \
+  -- "$T/bin/node" "$T/bin/codex" --no-rollout >/dev/null
+sleep 1
+D mode=save
+listing=$(show)
+expect "titled wrapped Codex resolves the daemon's rollout" has_line "^titled 1\.1 chat codex $CODEX_ID "
+expect "untitled pane stays staged alongside the matching pane" has_line '^wrapped 1\.1 program - '
+R kill wrapped titled >/dev/null
 kill "$daemon_pid" 2>/dev/null || true; wait "$daemon_pid" 2>/dev/null || true; daemon_pid=""
-rm -f "$H/.codex/app-server-daemon/daemon.pid" "$unrelated"
+rm -f "$H/.codex/app-server-daemon/daemon.pid" "$H/.codex/session_index.jsonl" "$rollout"
 
 echo "1. Save what runs in each tab (including custom labels, focus & zoom)"
 R do "$here/test/e2e_setup.lua" "bin=$T/bin" "dir=$T/my proj" "other=$T/other" >/dev/null
