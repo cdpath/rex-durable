@@ -665,8 +665,9 @@ end
 -- Match the title reported by the foreground PID against the latest name
 -- for each open main thread. A repeated key on either side is ambiguous.
 local function codex_title_matches(panes, codex)
+  if not codex.index_text then return {} end
   local names = {}
-  for line in (codex.index_text or ""):gmatch("[^\r\n]+") do
+  for line in codex.index_text:gmatch("[^\r\n]+") do
     local ok, row = pcall(rex.json.decode, line)
     if ok and type(row) == "table" and type(row.id) == "string" and type(row.thread_name) == "string" then
       names[row.id] = row.thread_name
@@ -694,8 +695,9 @@ local function codex_title_matches(panes, codex)
   local matches, owners = {}, {}
   for _, pane in ipairs(panes) do
     local report = codex.titles[pane.block_id]
-    if report and report.owner and report.owner.pid == pane.pid and report.owner.name == "codex"
-      and type(report.title) == "string" then
+    local owner = type(report) == "table" and report.owner
+    if type(owner) == "table" and owner.pid == pane.pid and type(owner.name) == "string"
+      and owner.name == codex.owners[pane.pid] and type(report.title) == "string" then
       -- The busy indicator is one braille spinner glyph followed by a space.
       local title = report.title:gsub("^\226[\160-\163][\128-\191] ", "")
       local thread = threads[pane.cwd .. "\0" .. title]
@@ -704,7 +706,7 @@ local function codex_title_matches(panes, codex)
         thread = false
       end
       if thread then owners[thread.id] = pane.block_id end
-      matches[pane.block_id] = thread or false
+      matches[pane.block_id] = thread
     end
   end
   return matches
@@ -1584,19 +1586,15 @@ local function try_carry(pane, carried, claimed)
 end
 
 local function resolve_group(group, info, carried, claimed, resolver, matches)
-  local has_title = false
-  for _, pane in ipairs(group) do
-    local thread = matches[pane.block_id]
-    if thread ~= nil then has_title = true end
-    if thread and not claimed["codex:" .. thread.id] then
-      pane.id, pane.session_file = thread.id, thread.session_file
-      claimed["codex:" .. thread.id] = true
-    end
-  end
-  if has_title then
-    -- An unmatched or ambiguous title must not fall back to file timestamps.
+  local shared_codex = group[1].app == "codex" and info.codex
+  if shared_codex then
+    -- Missing title evidence cannot identify a thread by time or by the previous occupant of a pane.
     for _, pane in ipairs(group) do
-      if matches[pane.block_id] == nil then try_carry(pane, carried, claimed) end
+      local thread = matches[pane.block_id]
+      if thread and not claimed["codex:" .. thread.id] then
+        pane.id, pane.session_file = thread.id, thread.session_file
+        claimed["codex:" .. thread.id] = true
+      end
     end
   elseif #group == 1 then
     local pane = group[1]
@@ -1628,7 +1626,9 @@ local function resolve_group(group, info, carried, claimed, resolver, matches)
     if not pane.id then
       if can_file_fallback(pane.app) then
         pane.pending_app = pane.app
-        pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
+        if not shared_codex then
+          pane.started_at = info.now - (((info.ps or {})[pane.pid] or {}).age or 0)
+        end
       end
       pane.kind, pane.app, pane.session_file = "program", nil, nil
       pane.note = "conversation unknown"
@@ -1728,7 +1728,6 @@ local function collect()
   local local_host_id = status.host_id
   local listing = rex.call("session.list") or {}
   local raw, pids, pid_seen = {}, {}, {}
-  local has_codex = false
   local function add_pid(pid)
     if pid and not pid_seen[pid] then pid_seen[pid] = true; pids[#pids + 1] = pid end
   end
@@ -1745,10 +1744,7 @@ local function collect()
             local proc = rex.block.call(TERMINAL, "process",
               { session_id = s.session_id, block_id = b.block_id }) or {}
             entry.procs[b.block_id] = proc
-            for _, p in ipairs(M.chain_of(proc)) do
-              add_pid(p.pid)
-              if p.name == "codex" then has_codex = true end
-            end
+            for _, p in ipairs(M.chain_of(proc)) do add_pid(p.pid) end
           end
         end
       end
@@ -1756,15 +1752,18 @@ local function collect()
     raw[#raw + 1] = entry
   end
 
-  local daemon = has_codex and read_json(HOME .. "/.codex/app-server-daemon/daemon.pid")
+  local daemon = read_json(HOME .. "/.codex/app-server-daemon/daemon.pid")
   local daemon_pid = type(daemon) == "table" and daemon.pid
-  if type(daemon_pid) == "number" and daemon_pid > 0 then add_pid(daemon_pid) end
+  local check_daemon = type(daemon_pid) == "number" and daemon_pid > 0 and not pid_seen[daemon_pid]
+  if check_daemon then pids[#pids + 1] = daemon_pid end
   local ps = processes(pids)
-  local child_parents = {}
+  if check_daemon then pids[#pids] = nil end
+  local child_parents, codex_owners = {}, {}
   for _, entry in ipairs(raw) do
     for _, proc in pairs(entry.procs) do
       for _, p in ipairs(M.chain_of(proc)) do
         local argv = argv_of(p.pid, ps[p.pid])
+        if M.is_app("codex", p, argv) then codex_owners[p.pid] = p.name or false end
         for app, spec in pairs(M.CHATS) do
           if spec.child_open_files and M.is_app(app, p, argv) then
             child_parents[p.pid] = true
@@ -1779,10 +1778,14 @@ local function collect()
     for _, cpid in ipairs(kid_pids) do add_pid(cpid) end
   end
 
+  local server = next(codex_owners) and ps[daemon_pid]
+  local shared_codex = server and M.is_background_holder(server.args)
+  if shared_codex then add_pid(daemon_pid) end
+
   local info = { ps = ps, files = open_files(pids), children = children, now = os.time(),
                  state_dir = STATE_DIR }
-  if ps[daemon_pid] and M.is_background_holder(ps[daemon_pid].args) and info.files[daemon_pid] then
-    info.codex = { files = info.files[daemon_pid], titles = {} }
+  if shared_codex then
+    info.codex = { files = info.files[daemon_pid] or {}, titles = {}, owners = codex_owners }
   end
   local sessions, pending = {}, {}
   for _, entry in ipairs(raw) do
@@ -1822,8 +1825,6 @@ local function collect()
   end
   if info.codex and next(info.codex.titles) then
     info.codex.index_text = read_file(HOME .. "/.codex/session_index.jsonl")
-  else
-    info.codex = nil
   end
   M.resolve_chats(pending, info, carried_chats(status.instance_id), claimed)
   for _, s in ipairs(sessions) do
@@ -2230,7 +2231,8 @@ function M.refresh_closed(entries, snap, resolver, earlier)
   end
   for _, c in ipairs(closed) do
     local p = c.pane
-    if not live_unknown[c.key] and seen[c.key] == 1 then
+    -- Only panes eligible for a late file lookup have a start time.
+    if p.started_at and not live_unknown[c.key] and seen[c.key] == 1 then
       local id, file = resolver({ app = p.pending_app, cwd = p.cwd, argv = p.argv,
                                   started_at = p.started_at }, claimed)
       if id and not claimed[p.pending_app .. ":" .. id] then

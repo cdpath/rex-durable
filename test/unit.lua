@@ -303,6 +303,7 @@ do
     end
     if opts.single then panes[2] = nil end
     local codex = {
+      owners = { [1] = opts.owner or "codex", [2] = "codex" },
       titles = {
         b1 = { owner = { name = "codex", pid = opts.pid or 1 }, title = opts.title or "⠹ Alpha | demo" },
         b2 = { owner = { name = "codex", pid = 2 }, title = "Beta | demo" },
@@ -331,6 +332,11 @@ do
   check("shared Codex: same cwd, spinner, renamed thread and metadata ID differing from filename suffix", resolve(), { a, b })
   check("shared Codex: single pane with stale title PID", resolve({ single = true, pid = 3 }), "program")
   check("shared Codex: no title reports", resolve({ single = true, missing = true }), "program")
+  check("shared Codex: verified wrapper owns its title", resolve({ single = true, owner = "node",
+    report = { owner = { name = "node", pid = 1 }, title = "Alpha | demo" } }), a)
+  check("shared Codex: a different process name cannot reuse the same PID", resolve({ single = true,
+    report = { owner = { name = "node", pid = 1 }, title = "Alpha | demo" } }), "program")
+  check("shared Codex: malformed title report", resolve({ single = true, report = 42 }), "program")
   check("shared Codex: invalid title type", resolve({ single = true,
     report = { owner = { name = "codex", pid = 1 }, title = 42 } }), "program")
   check("shared Codex: invalid owner", resolve({ single = true,
