@@ -301,6 +301,7 @@ do
       panes[i] = { kind = "chat", app = "codex", block_id = "b" .. i, pid = i,
                    cwd = "/repo/demo", argv = { "codex" } }
     end
+    if opts.single then panes[2] = nil end
     local codex = {
       titles = {
         b1 = { owner = { name = "codex", pid = opts.pid or 1 }, title = opts.title or "⠹ Alpha | demo" },
@@ -318,13 +319,18 @@ do
     }
     M.resolve_chats(panes, { ps = {}, now = 1000, codex = codex }, {}, opts.claimed,
       function() return "wrong-file-by-mtime" end)
+    if opts.single then return panes[1].id or panes[1].kind end
     return { panes[1].id or panes[1].kind, panes[2].id or panes[2].kind }
   end
   check("shared Codex: same cwd, spinner, renamed thread and paginated rollout", resolve(), { a, b })
   check("shared Codex: stale title owner", resolve({ pid = 3 }), { "program", b })
   check("shared Codex: same basename in another directory", resolve({ cwd = "/other/demo" }), { "program", b })
   check("shared Codex: no prefix matching", resolve({ title = "Al... | demo" }), { "program", b })
+  check("shared Codex: a new title awaiting indexing cannot take the newest unrelated rollout",
+    resolve({ single = true, title = "Unindexed | demo" }), "program")
   check("shared Codex: two IDs named Beta", resolve({ name = "Beta" }), { "program", "program" })
+  check("shared Codex: even one pane must not choose between two Beta threads",
+    resolve({ single = true, name = "Beta", title = "Beta | demo" }), "program")
   check("shared Codex: two panes displaying Beta", resolve({ title = "Beta | demo" }), { "program", "program" })
   check("shared Codex: another pane claimed Alpha", resolve({ claimed = { ["codex:" .. a] = true } }), { "program", b })
   check("summary flags chats without IDs", (M.summary({ sessions = { { windows = {

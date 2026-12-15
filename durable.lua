@@ -661,6 +661,55 @@ function M.codex_session(files, home, reader)
   if fallback_parent then return fallback_parent, nil end
 end
 
+-- With the shared app-server, a rollout belongs to the daemon, not a pane.
+-- Match the title reported by the foreground PID against the latest name
+-- for each open main thread. A repeated key on either side is ambiguous.
+local function codex_title_matches(panes, codex)
+  local names = {}
+  for line in (codex.index_text or ""):gmatch("[^\r\n]+") do
+    local ok, row = pcall(rex.json.decode, line)
+    if ok and type(row) == "table" and type(row.id) == "string" and type(row.thread_name) == "string" then
+      names[row.id] = row.thread_name
+    end
+  end
+
+  local threads = {}
+  for _, path in ipairs(codex.files) do
+    if under(path, HOME .. "/.codex/sessions/") and path:match("/rollout%-.*%.jsonl$") then
+      local meta = codex_meta(path, codex.reader)
+      local name = meta and names[meta.id]
+      if name and name ~= "" and meta.id:match("^" .. UUID .. "$") and type(meta.cwd) == "string"
+        and meta.originator == "codex-tui" and not M.codex_is_subagent(meta) then
+        local key = meta.cwd .. "\0" .. name .. " | " .. basename(meta.cwd)
+        local prev = threads[key]
+        if prev == nil then
+          threads[key] = { id = meta.id, session_file = path }
+        elseif prev and prev.id ~= meta.id then
+          threads[key] = false
+        end
+      end
+    end
+  end
+
+  local matches, owners = {}, {}
+  for _, pane in ipairs(panes) do
+    local report = codex.titles[pane.block_id]
+    if report and report.owner and report.owner.pid == pane.pid and report.owner.name == "codex"
+      and type(report.title) == "string" then
+      -- The busy indicator is one braille spinner glyph followed by a space.
+      local title = report.title:gsub("^\226[\160-\163][\128-\191] ", "")
+      local thread = threads[pane.cwd .. "\0" .. title]
+      if thread and owners[thread.id] then
+        matches[owners[thread.id]] = false
+        thread = false
+      end
+      if thread then owners[thread.id] = pane.block_id end
+      matches[pane.block_id] = thread or false
+    end
+  end
+  return matches
+end
+
 function M.claude_slug(cwd) return (tostring(cwd or ""):gsub("[^%w]", "-")) end
 
 function M.claude_session(files, home)
@@ -1534,8 +1583,22 @@ local function try_carry(pane, carried, claimed)
   return true
 end
 
-local function resolve_group(group, info, carried, claimed, resolver)
-  if #group == 1 then
+local function resolve_group(group, info, carried, claimed, resolver, matches)
+  local has_title = false
+  for _, pane in ipairs(group) do
+    local thread = matches[pane.block_id]
+    if thread ~= nil then has_title = true end
+    if thread and not claimed["codex:" .. thread.id] then
+      pane.id, pane.session_file = thread.id, thread.session_file
+      claimed["codex:" .. thread.id] = true
+    end
+  end
+  if has_title then
+    -- An unmatched or ambiguous title must not fall back to file timestamps.
+    for _, pane in ipairs(group) do
+      if matches[pane.block_id] == nil then try_carry(pane, carried, claimed) end
+    end
+  elseif #group == 1 then
     local pane = group[1]
     if can_file_fallback(pane.app) then
       local id, file = resolver(pane, info, claimed)
@@ -1584,8 +1647,9 @@ function M.resolve_chats(pending, info, carried, claimed, resolver)
     groups[key] = groups[key] or {}
     table.insert(groups[key], pane)
   end
+  local matches = info.codex and codex_title_matches(pending, info.codex) or {}
   for _, group in pairs(groups) do
-    resolve_group(group, info, carried, claimed, resolver)
+    resolve_group(group, info, carried, claimed, resolver, matches)
   end
 end
 
@@ -1664,6 +1728,7 @@ local function collect()
   local local_host_id = status.host_id
   local listing = rex.call("session.list") or {}
   local raw, pids, pid_seen = {}, {}, {}
+  local has_codex = false
   local function add_pid(pid)
     if pid and not pid_seen[pid] then pid_seen[pid] = true; pids[#pids + 1] = pid end
   end
@@ -1680,7 +1745,10 @@ local function collect()
             local proc = rex.block.call(TERMINAL, "process",
               { session_id = s.session_id, block_id = b.block_id }) or {}
             entry.procs[b.block_id] = proc
-            for _, p in ipairs(M.chain_of(proc)) do add_pid(p.pid) end
+            for _, p in ipairs(M.chain_of(proc)) do
+              add_pid(p.pid)
+              if p.name == "codex" then has_codex = true end
+            end
           end
         end
       end
@@ -1688,6 +1756,9 @@ local function collect()
     raw[#raw + 1] = entry
   end
 
+  local daemon = has_codex and read_json(HOME .. "/.codex/app-server-daemon/daemon.pid")
+  local daemon_pid = type(daemon) == "table" and daemon.pid
+  if type(daemon_pid) == "number" and daemon_pid > 0 then add_pid(daemon_pid) end
   local ps = processes(pids)
   local child_parents = {}
   for _, entry in ipairs(raw) do
@@ -1710,6 +1781,9 @@ local function collect()
 
   local info = { ps = ps, files = open_files(pids), children = children, now = os.time(),
                  state_dir = STATE_DIR }
+  if ps[daemon_pid] and M.is_background_holder(ps[daemon_pid].args) and info.files[daemon_pid] then
+    info.codex = { files = info.files[daemon_pid], titles = {} }
+  end
   local sessions, pending = {}, {}
   for _, entry in ipairs(raw) do
     if entry.view then
@@ -1737,9 +1811,19 @@ local function collect()
   for _, s in ipairs(sessions) do
     for _, w in ipairs(s.windows) do
       for _, pane in ipairs(M.panes(w.layout)) do
-        if pane.kind == "chat" and pane.id then claimed[pane.app .. ":" .. pane.id] = true end
+        if pane.kind == "chat" and pane.id then
+          claimed[pane.app .. ":" .. pane.id] = true
+        elseif pane.app == "codex" and info.codex then
+          info.codex.titles[pane.block_id] = rex.block.call(TERMINAL, "title",
+            { session_id = s.session_id, block_id = pane.block_id })
+        end
       end
     end
+  end
+  if info.codex and next(info.codex.titles) then
+    info.codex.index_text = read_file(HOME .. "/.codex/session_index.jsonl")
+  else
+    info.codex = nil
   end
   M.resolve_chats(pending, info, carried_chats(status.instance_id), claimed)
   for _, s in ipairs(sessions) do
@@ -1813,7 +1897,7 @@ function M.is_blank(snap)
 end
 
 function M.summary(snap)
-  local sessions, tabs, chats, programs = 0, 0, 0, 0
+  local sessions, tabs, chats, programs, unresolved = 0, 0, 0, 0, 0
   local apps = {}
   for _, s in ipairs(list(snap and snap.sessions)) do
     if not M.is_default_session(s) then
@@ -1826,6 +1910,7 @@ function M.summary(snap)
             apps[p.app] = (apps[p.app] or 0) + 1
           elseif p.kind == "program" then
             programs = programs + 1
+            if p.pending_app == "codex" then unresolved = unresolved + 1 end
           end
         end
       end
@@ -1837,7 +1922,9 @@ function M.summary(snap)
   end
   local text = string.format("%d sessions, %d tabs, %d chats", sessions, tabs, chats)
   if #parts > 0 then text = text .. " (" .. table.concat(parts, ", ") .. ")" end
-  return text .. string.format(", %d other programs", programs), chats, programs, apps
+  text = text .. string.format(", %d other programs", programs)
+  if unresolved > 0 then text = text .. string.format(" (%d unresolved codex)", unresolved) end
+  return text, chats, programs, apps
 end
 
 function M.counts(snap)
