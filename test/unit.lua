@@ -317,12 +317,28 @@ do
           cwd = path == rollout and opts.cwd or "/repo/demo" } })
       end,
     }
-    M.resolve_chats(panes, { ps = {}, now = 1000, codex = codex }, {}, opts.claimed,
+    if opts.missing then codex.titles = {} end
+    if opts.report then codex.titles.b1 = opts.report end
+    M.resolve_chats(panes, { ps = {}, now = 1000, codex = codex }, opts.carried, opts.claimed,
       function() return "wrong-file-by-mtime" end)
+    if opts.closed then
+      M.refresh_closed({ { window = { layout = { pane = panes[1] } } } }, {},
+        function() return "wrong-file-on-close" end)
+    end
     if opts.single then return panes[1].id or panes[1].kind end
     return { panes[1].id or panes[1].kind, panes[2].id or panes[2].kind }
   end
-  check("shared Codex: same cwd, spinner, renamed thread and paginated rollout", resolve(), { a, b })
+  check("shared Codex: same cwd, spinner, renamed thread and metadata ID differing from filename suffix", resolve(), { a, b })
+  check("shared Codex: single pane with stale title PID", resolve({ single = true, pid = 3 }), "program")
+  check("shared Codex: no title reports", resolve({ single = true, missing = true }), "program")
+  check("shared Codex: invalid title type", resolve({ single = true,
+    report = { owner = { name = "codex", pid = 1 }, title = 42 } }), "program")
+  check("shared Codex: invalid owner", resolve({ single = true,
+    report = { owner = {}, title = "Alpha | demo" } }), "program")
+  check("shared Codex: stale owner cannot inherit the previous conversation", resolve({ pid = 3,
+    carried = { b1 = { app = "codex", cwd = "/repo/demo", id = a } } }), { "program", b })
+  check("shared Codex: closing an unmatched pane cannot claim a late rollout",
+    resolve({ single = true, title = "Unknown | demo", closed = true }), "program")
   check("shared Codex: stale title owner", resolve({ pid = 3 }), { "program", b })
   check("shared Codex: same basename in another directory", resolve({ cwd = "/other/demo" }), { "program", b })
   check("shared Codex: no prefix matching", resolve({ title = "Al... | demo" }), { "program", b })
