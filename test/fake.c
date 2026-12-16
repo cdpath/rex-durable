@@ -210,6 +210,8 @@ int main(int argc, char **argv) {
   if (!getcwd(cwd, sizeof cwd)) return 1;
 
   if (no_rollout) {
+    const char *title = getenv("FAKE_CODEX_TITLE");
+    if (title && *title) printf("\033]2;%s\007", title);
     printf("fake %s without a rollout\n", app);
     fflush(stdout);
     for (;;) pause();

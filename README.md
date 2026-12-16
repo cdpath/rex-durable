@@ -20,6 +20,12 @@ Rex saves your sessions, windows (tabs), and splits when its server stops, and r
 
 Chats preserve their CLI options (`--model`, `--effort`, `--thinking`, `--mode`, `--sandbox`, `--dangerously-skip-permissions`, etc.) and come back in the exact same tab, split, working directory, custom block label, focus, and zoom state.
 
+### Codex tabs in the same directory
+
+When several Codex terminals share an app server, the server holds their rollout files. For tabs without a known thread ID, rex-durable matches the terminal title owned by the foreground Codex process against the names in `~/.codex/session_index.jsonl` and the server's open main threads in that directory. The default title combines the thread name and the last component of the working directory. For example, `fix auth | myrepo` can identify a chat in `/work/myrepo`. The full working directory must also match the rollout metadata. Until the title matches a unique thread, the command stays staged. Custom or truncated titles can prevent a match.
+
+Before restarting, check `rex do durable_status --json`. If a snapshot summary shows `unresolved codex`, those panes have no saved thread ID. Rex will stage their commands without running them. Give same-named chats distinct names with `/rename`, wait for their titles to update, and check `rex do durable_save --json` again.
+
 ## Rex Best Practices Architecture
 
 Unlike polling/shell-heavy approaches, `rex-durable` is designed specifically around Rex's native APIs:

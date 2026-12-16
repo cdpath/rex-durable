@@ -288,6 +288,77 @@ check("codex_session falls back to parent_thread_id when only guardian rollout o
   { "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", nil })
 
 -- resolve_chats
+-- A shared app-server owns the rollouts. Require a Codex-owned
+-- terminal title and a unique match before resuming a chat.
+do
+  local a, b = "aaaaaaaa-1111-4222-8333-bbbbbbbbbbbb", "bbbbbbbb-1111-4222-8333-cccccccccccc"
+  local second = HOME .. "/.codex/sessions/2026/11/13/rollout-date-" .. b .. "_" .. a .. ".jsonl"
+  local function row(id, name) return rex.json.encode({ id = id, thread_name = name }) end
+  local function resolve(opts)
+    opts = opts or {}
+    local panes = {}
+    for i = 1, 2 do
+      panes[i] = { kind = "chat", app = "codex", block_id = "b" .. i, pid = i,
+                   cwd = "/repo/demo", argv = { "codex" } }
+    end
+    if opts.single then panes[2] = nil end
+    local codex = {
+      owners = { [1] = opts.owner or "codex", [2] = "codex" },
+      titles = {
+        b1 = { owner = { name = "codex", pid = opts.pid or 1 }, title = opts.title or "⠹ Alpha | demo" },
+        b2 = { owner = { name = "codex", pid = 2 }, title = "Beta | demo" },
+      },
+      files = { second, guardian_rollout, rollout },
+      index_text = table.concat({ row(a, "Old"), "bad row", row(b, "Beta"),
+        row(a, opts.name or "Alpha"), row("60a0d1a0-1111-4222-8333-bbbbbbbbbbbb", "Beta") }, "\n"),
+      reader = function(path)
+        if path == guardian_rollout then return codex_guardian_reader(path) end
+        return rex.json.encode({ type = "session_meta", payload = {
+          id = path == rollout and a or b, originator = "codex-tui",
+          cwd = path == rollout and opts.cwd or "/repo/demo" } })
+      end,
+    }
+    if opts.missing then codex.titles = {} end
+    if opts.report then codex.titles.b1 = opts.report end
+    M.resolve_chats(panes, { ps = {}, now = 1000, codex = codex }, opts.carried, opts.claimed,
+      function() return "wrong-file-by-mtime" end)
+    if opts.closed then
+      M.refresh_closed({ { window = { layout = { pane = panes[1] } } } }, {},
+        function() return "wrong-file-on-close" end)
+    end
+    if opts.single then return panes[1].id or panes[1].kind end
+    return { panes[1].id or panes[1].kind, panes[2].id or panes[2].kind }
+  end
+  check("shared Codex: same cwd, spinner, renamed thread and metadata ID differing from filename suffix", resolve(), { a, b })
+  check("shared Codex: single pane with stale title PID", resolve({ single = true, pid = 3 }), "program")
+  check("shared Codex: no title reports", resolve({ single = true, missing = true }), "program")
+  check("shared Codex: verified wrapper owns its title", resolve({ single = true, owner = "node",
+    report = { owner = { name = "node", pid = 1 }, title = "Alpha | demo" } }), a)
+  check("shared Codex: a different process name cannot reuse the same PID", resolve({ single = true,
+    report = { owner = { name = "node", pid = 1 }, title = "Alpha | demo" } }), "program")
+  check("shared Codex: malformed title report", resolve({ single = true, report = 42 }), "program")
+  check("shared Codex: invalid title type", resolve({ single = true,
+    report = { owner = { name = "codex", pid = 1 }, title = 42 } }), "program")
+  check("shared Codex: invalid owner", resolve({ single = true,
+    report = { owner = {}, title = "Alpha | demo" } }), "program")
+  check("shared Codex: stale owner cannot inherit the previous conversation", resolve({ pid = 3,
+    carried = { b1 = { app = "codex", cwd = "/repo/demo", id = a } } }), { "program", b })
+  check("shared Codex: closing an unmatched pane cannot claim a late rollout",
+    resolve({ single = true, title = "Unknown | demo", closed = true }), "program")
+  check("shared Codex: stale title owner", resolve({ pid = 3 }), { "program", b })
+  check("shared Codex: same basename in another directory", resolve({ cwd = "/other/demo" }), { "program", b })
+  check("shared Codex: no prefix matching", resolve({ title = "Al... | demo" }), { "program", b })
+  check("shared Codex: a new title awaiting indexing cannot take the newest unrelated rollout",
+    resolve({ single = true, title = "Unindexed | demo" }), "program")
+  check("shared Codex: two IDs named Beta", resolve({ name = "Beta" }), { "program", "program" })
+  check("shared Codex: even one pane must not choose between two Beta threads",
+    resolve({ single = true, name = "Beta", title = "Beta | demo" }), "program")
+  check("shared Codex: two panes displaying Beta", resolve({ title = "Beta | demo" }), { "program", "program" })
+  check("shared Codex: another pane claimed Alpha", resolve({ claimed = { ["codex:" .. a] = true } }), { "program", b })
+  check("summary flags chats without IDs", (M.summary({ sessions = { { windows = {
+    { layout = { pane = { kind = "program", pending_app = "codex", note = "conversation unknown" } } },
+  } } } })), "1 sessions, 1 tabs, 0 chats, 1 other programs (1 unresolved codex)")
+end
 local single_new = { kind = "chat", app = "codex", block_id = "b1", cwd = "/proj", argv = { "codex" }, pid = 1 }
 M.resolve_chats({ single_new }, { ps = {}, now = 1000 },
   { b1 = { app = "codex", cwd = "/proj", id = "ID1", argv = { "codex", "-m", "gpt-5" } } },
